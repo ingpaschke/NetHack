@@ -29,7 +29,8 @@ core
 .*.swp
 
 # We generate makefiles by shell script
-Makefile
+**/Makefile
+!nhlua/**/Makefile
 
 # Win32-specific ignores
 Debug/
@@ -101,3 +102,5 @@ sys/amiga/regex/
 __pycache__/
 src/Sysatw800
 build-atw/
+nethack-???-src.tar.gz
+nethack-???-src.zip

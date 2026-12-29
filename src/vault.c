@@ -1,4 +1,4 @@
-/* NetHack 5.0	vault.c	$NHDT-Date: 1781973072 2026/06/20 16:31:12 $  $NHDT-Branch: NetHack-5.0 $:$NHDT-Revision: 1.121 $ */
+/* $NHDT-Header: NetHack 5.0 vault.c 2026/06/20_16:31:12 NetHack-5.0:1.125 $ */
 /* Copyright (c) Stichting Mathematisch Centrum, Amsterdam, 1985. */
 /*-Copyright (c) Robert Patrick Rankin, 2011. */
 /* NetHack may be freely redistributed.  See license for details. */
@@ -1000,7 +1000,7 @@ gd_move(struct monst *grd)
                 gd_letknow(grd);
                 return -1;
             } else {
-                if (!Deaf) {
+                if (!Deaf && mdistu(grd) <= 10*10) {
                     SetVoice(grd, 0, 80, 0);
                     verbalize("Well, begone.");
                 }

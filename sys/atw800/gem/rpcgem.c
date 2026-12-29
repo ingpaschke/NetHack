@@ -94,6 +94,7 @@ extern void mar_reverse_menu(void);
 extern void mar_set_menu_title(const char *);
 extern void mar_set_accelerators(void);
 extern void mar_set_menu_type(short);
+extern void mar_set_menu_keys(const void *, int);
 extern short mar_menu_cancelled(void);
 extern Gem_menu_item *mar_hol_inv(void);
 extern void mar_change_menu_2_text(winid);
@@ -698,6 +699,14 @@ static void h_doprev(struct t8call_ctx *c)      /* Ctrl-P prev message */
     Gem_doprev_message();
 }
 
+static void h_menu_keys(struct t8call_ctx *c)
+{
+    int size;
+    const void *keys = t8call_blob(c, 0, &size);
+
+    mar_set_menu_keys(keys, size);
+}
+
 static void h_menu_start(struct t8call_ctx *c)
 {
     Gem_start_menu((winid)A(0), (unsigned long)A(1));
@@ -901,6 +910,7 @@ static void h_sync(struct t8call_ctx *c)
 #define H(name, sig) { "nh_" #name, sig, h_##name },
 static const struct t8call_fn rpcgem_table[] = {
     NHCALL_TABLE(H)
+    { NHC_MENU_KEYS, NHC_MENU_KEYS_SIG, h_menu_keys }
 };
 #undef H
 

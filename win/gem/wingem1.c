@@ -1,4 +1,4 @@
-/* NetHack 5.0	wingem1.c	$NHDT-Date: 1433806613 2015/06/08 23:36:53 $  $NHDT-Branch: master $:$NHDT-Revision: 1.13 $ */
+/* $NHDT-Header: NetHack 5.0 wingem1.c 2015/06/08_23:36:53 NetHack-5.0:1.65 $ */
 /* Copyright (c) Christian Bressler 1999 	  */
 /* NetHack may be freely redistributed.  See license for details. */
 
@@ -71,7 +71,7 @@ extern winid WIN_MESSAGE, WIN_MAP, WIN_STATUS, WIN_INVEN;
 #define BUFSZ 256
 short mar_set_tile_mode(short);                   /* forward decl */
 extern long yn_number;                           /* from decl.c (long in 3.7) */
-extern char mapped_menu_cmds[];                /* from options.c */
+extern int get_menu_key_cmd(char);               /* from options.c */
 extern short mar_iflags_numpad(void);            /* from wingem.c */
 extern void Gem_raw_print(const char *);       /* from wingem.c */
 extern short mar_hp_query(void);                 /* from wingem.c */
@@ -185,6 +185,13 @@ cache_pens(void)
     pen_black    = nearest_pen(0, 0, 0);
     pen_white    = nearest_pen(1000, 1000, 1000);
     pen_darkgray = nearest_pen(400, 400, 400);
+    if (planes == 1) {
+        /* vq_color() on a monochrome screen does not report what the
+           pens display (pen 0 comes back black, yet shows white), so
+           use the fixed VDI assignment */
+        pen_black = pen_darkgray = BLACK;
+        pen_white = WHITE;
+    }
     /* Skip pure-black-ish pens for NetHack text colours so map glyphs
        always render visibly on the black map background, even when
        the palette has no close match for a particular CLR_*. */
@@ -1307,10 +1314,19 @@ draw_rip(PARMBLK *pb)
             vst_alignment(x_handle, 1, 5, &sa_dummy, &sa_dummy);
             pla[5] += 64;
             for (i = 0; i < 7; i++, pla[5] += chardim[3]) {
+                /* white outline one pixel around the black text keeps it
+                   readable over the dithered stone */
+                static const short halo[4][2] = {
+                    { -1, 0 }, { 1, 0 }, { 0, -1 }, { 0, 1 }
+                };
+                short h;
+
                 v_set_text(text_font.id,
                            (i == 0 || i == 6) ? text_font.size : 12,
                            pen_white, 0, 0, chardim);
-                (*v_mtext)(x_handle, pla[4] + 157, pla[5], rip_line[i]);
+                for (h = 0; h < 4; h++)
+                    (*v_mtext)(x_handle, pla[4] + 157 + halo[h][0],
+                               pla[5] + halo[h][1], rip_line[i]);
                 v_set_text(text_font.id,
                            (i == 0 || i == 6) ? text_font.size : 12,
                            pen_black, 0, 0, chardim);
@@ -1740,7 +1756,6 @@ tcache_load(const char *img)
     tile_image.img_w = h.img_w;
     tile_image.img_h = h.img_h;
     tile_image.palette = pal;
-    tile_image.addr = data;
     Tiles_per_line = h.img_w / Tile_width;
     Tile_bilder.fd_addr = (short *) data;
     Tile_bilder.fd_w = h.fd_wdwidth << 4;
@@ -1800,9 +1815,23 @@ tcache_save(const char *img)
     fclose(f);
 }
 
-#define TILE_SHEET_NAME() \
-    (Tilefile ? Tilefile : (planes >= 5) ? "nh32.img" \
-                          : (planes >= 4) ? "nh16.img" : "nh2.img")
+#ifdef ATW800_GEM_HOST
+#define GEM_IMAGE_NAME(tos, atw) (atw)
+#else
+#define GEM_IMAGE_NAME(tos, atw) (tos)
+#endif
+
+static const char *
+tile_sheet_name(void)
+{
+    if (Tilefile)
+        return Tilefile;
+    if (planes >= 5)
+        return GEM_IMAGE_NAME("NH32.IMG", "nh32.img");
+    if (planes >= 4)
+        return GEM_IMAGE_NAME("NH16.IMG", "nh16.img");
+    return GEM_IMAGE_NAME("NH2.IMG", "nh2.img");
+}
 
 /* load and prepare the tile sheet; 0 on success, IMG error code else */
 static short
@@ -1810,16 +1839,16 @@ load_tile_image(void)
 {
     short img_err, tried_default = FALSE;
 
-    if (tile_image.addr)
+    /* Tile_bilder owns the converted sheet; tile_image.addr is only
+       the raw depacked image and is NULL once handed over */
+    if (Tile_bilder.fd_addr)
         return (0);
-    if (wingem_rpc && tcache_load(TILE_SHEET_NAME()) == 0)
+    if (wingem_rpc && tcache_load(tile_sheet_name()) == 0)
         return (0);
 
 loadimg:
-    img_err = depack_img(Tilefile ? Tilefile : (planes >= 5) ? "nh32.img"
-                                                  : (planes >= 4) ? "nh16.img"
-                                                                   : "nh2.img",
-                             &tile_image);
+    test_free(tile_image.palette);
+    img_err = depack_img(tile_sheet_name(), &tile_image);
     if (img_err)
         return (img_err);
     if ((tile_image.img_w % Tile_width || tile_image.img_h % Tile_height)
@@ -1858,24 +1887,35 @@ loadimg:
            palette involvement. */
         MFDB new_mfdb;
         if (build_truecolor_mfdb(&tile_image, &new_mfdb, planes)) {
-            free(tile_image.addr);
-            tile_image.addr = (char *) new_mfdb.fd_addr;
             tile_image.planes = planes;
             Tile_bilder = new_mfdb;
+        } else {
+            img_err = ERR_ALLOC;
         }
+        test_free(tile_image.addr);
     } else {
+        /* Tile_bilder takes over the raw sheet: convert() frees it and
+           installs the device-format buffer in its place */
         mfdb(&Tile_bilder, (short *) tile_image.addr, tile_image.img_w,
              tile_image.img_h, 1, tile_image.planes);
-        transform_img(&Tile_bilder);
-        /* Set workstation palette so vro_cpyfm of palettized device
-           data displays the right colors.  Only meaningful at <=8
-           planes; on truecolor we've already baked RGB into pixels. */
-        if (tile_image.planes > 1 && tile_image.palette)
+        tile_image.addr = NULL;
+        if (!transform_img(&Tile_bilder)) {
+            /* fd_addr is the unconverted sheet or NULL; unusable */
+            test_free(Tile_bilder.fd_addr);
+            img_err = ERR_ALLOC;
+        } else if (tile_image.planes > 1 && tile_image.palette) {
+            /* Set workstation palette so vro_cpyfm of palettized device
+               data displays the right colors.  Only meaningful at <=8
+               planes; on truecolor we've already baked RGB into
+               pixels. */
             img_set_colors(x_handle, tile_image.palette, tile_image.planes);
-        if (wingem_rpc)
-            tcache_save(TILE_SHEET_NAME()); /* next start reads this */
+        }
+        if (!img_err && wingem_rpc)
+            tcache_save(tile_sheet_name());
     }
-    return (0);
+    if (img_err)
+        test_free(tile_image.palette);
+    return (img_err);
 }
 
 /* ---- boot-time tile blitting (t8gem.c upload progress animation) ---
@@ -2109,6 +2149,7 @@ mar_exit_nhwindows(void)
 
     test_free(tile_image.palette);
     test_free(tile_image.addr);
+    test_free(Tile_bilder.fd_addr);
     test_free(titel_image.palette);
     test_free(titel_image.addr);
 
@@ -2778,31 +2819,73 @@ invert_all_on_page(short start, short page, char acc)
 /************************* Inv_Handler and Inv_Init
  * *******************************/
 
+#ifdef ATW800_GEM_HOST
+static char host_menu_keys[NUM_MENUCMDS] = {
+    [MENUCMD_FIRST_PAGE] = DEF_MENUCH_FIRST_PAGE,
+    [MENUCMD_LAST_PAGE] = DEF_MENUCH_LAST_PAGE,
+    [MENUCMD_NEXT_PAGE] = DEF_MENUCH_NEXT_PAGE,
+    [MENUCMD_PREVIOUS_PAGE] = DEF_MENUCH_PREVIOUS_PAGE,
+    [MENUCMD_SHIFT_RIGHT] = DEF_MENUCH_SHIFT_RIGHT,
+    [MENUCMD_SHIFT_LEFT] = DEF_MENUCH_SHIFT_LEFT,
+    [MENUCMD_SELECT_ALL] = DEF_MENUCH_SELECT_ALL,
+    [MENUCMD_UNSELECT_ALL] = DEF_MENUCH_UNSELECT_ALL,
+    [MENUCMD_INVERT_ALL] = DEF_MENUCH_INVERT_ALL,
+    [MENUCMD_SELECT_PAGE] = DEF_MENUCH_SELECT_PAGE,
+    [MENUCMD_UNSELECT_PAGE] = DEF_MENUCH_UNSELECT_PAGE,
+    [MENUCMD_INVERT_PAGE] = DEF_MENUCH_INVERT_PAGE,
+    [MENUCMD_SEARCH] = DEF_MENUCH_SEARCH,
+};
+
+void
+mar_set_menu_keys(const void *keys, int size)
+{
+    if (keys && size == NUM_MENUCMDS)
+        memcpy(host_menu_keys, keys, sizeof host_menu_keys);
+}
+
+int
+get_menu_key_cmd(char ch)
+{
+    int cmd;
+
+    if (ch)
+        for (cmd = MENUCMD_NONE + 1; cmd < NUM_MENUCMDS; cmd++)
+            if (host_menu_keys[cmd] == ch)
+                return cmd;
+    return MENUCMD_NONE;
+}
+#endif
+
 short
 scroll_top_dialog(char ch)
 {
     WIN *w;
     DIAINFO *dinf;
+    int mcmd;
 
     if ((w = get_top_window()) && (dinf = (DIAINFO *) w->dialog)
         && dinf->di_tree == zz_oblist[LINES]) {
-        switch (ch) {
-        case ' ':
+        if (ch == ' ') {
+            /* space pages forward, or ends the menu on its last page */
             if (scroll_menu.vpos == scroll_menu.vmax) {
                 send_return();
-                break;
+                return TRUE;
             }
-        /* Fall thru */
-        case MENU_NEXT_PAGE:
+            mcmd = MENUCMD_NEXT_PAGE;
+        } else {
+            mcmd = get_menu_key_cmd(ch);
+        }
+        switch (mcmd) {
+        case MENUCMD_NEXT_PAGE:
             scroll_window(w, PAGE_DOWN, NULL);
             break;
-        case MENU_PREVIOUS_PAGE:
+        case MENUCMD_PREVIOUS_PAGE:
             scroll_window(w, PAGE_UP, NULL);
             break;
-        case MENU_FIRST_PAGE:
+        case MENUCMD_FIRST_PAGE:
             scroll_window(w, WIN_START, NULL);
             break;
-        case MENU_LAST_PAGE:
+        case MENUCMD_LAST_PAGE:
             scroll_window(w, WIN_END, NULL);
             break;
         default:
@@ -2931,60 +3014,68 @@ Inv_Handler(XEVENT *xev)
             case '\n':
             case '\r':
                 break;
-            case MENU_SELECT_PAGE:
-                if (Inv_how == PICK_NONE)
-                    goto find_acc;
-                if (Inv_how == PICK_ANY)
-                    set_all_on_page((short) scroll_menu.vpos,
-                                    scroll_menu.vpage);
-                break;
-            case MENU_SELECT_ALL:
-                if (Inv_how == PICK_NONE)
-                    goto find_acc;
-                if (Inv_how == PICK_ANY)
-                    set_all_on_page(0, (short) scroll_menu.vsize);
-                break;
-            case MENU_UNSELECT_PAGE:
-                unset_all_on_page((short) scroll_menu.vpos, scroll_menu.vpage);
-                break;
-            case MENU_UNSELECT_ALL:
-                unset_all_on_page(0, (short) scroll_menu.vsize);
-                break;
-            case MENU_INVERT_PAGE:
-                if (Inv_how == PICK_NONE)
-                    goto find_acc;
-                if (Inv_how == PICK_ANY)
-                    invert_all_on_page((short) scroll_menu.vpos,
-                                       scroll_menu.vpage, 0);
-                break;
-            case MENU_INVERT_ALL:
-                if (Inv_how == PICK_NONE)
-                    goto find_acc;
-                if (Inv_how == PICK_ANY)
-                    invert_all_on_page(0, (short) scroll_menu.vsize, 0);
-                break;
-            case MENU_SEARCH:
-                if (Inv_how != PICK_NONE) {
-                    char buf[BUFSZ];
-                    Gem_getlin("Search for:", buf);
-                    if (!*buf || buf[0] == '\033')
-                        break;
-                    for (it = invent_list; it; it = it->Gmi_next) {
-                        if (it->Gmi_identifier && strstr(it->Gmi_str, buf)) {
-                            it->Gmi_selected = TRUE;
-                            if (Inv_how != PICK_ANY) {
-                                my_close_dialog(Inv_dialog, FALSE);
-                                break;
-                            }
-                        }
-                    }
-                }
-                break;
             case C('c'):
                 clipbrd_save(invent_list, num_inv_lines,
                              xev->ev_mmokstate & K_SHIFT, TRUE);
                 break;
             default:
+                /* menu commands, possibly rebound by the user */
+                switch (get_menu_key_cmd(ch)) {
+                case MENUCMD_SELECT_PAGE:
+                    if (Inv_how == PICK_NONE)
+                        goto find_acc;
+                    if (Inv_how == PICK_ANY)
+                        set_all_on_page((short) scroll_menu.vpos,
+                                        scroll_menu.vpage);
+                    break;
+                case MENUCMD_SELECT_ALL:
+                    if (Inv_how == PICK_NONE)
+                        goto find_acc;
+                    if (Inv_how == PICK_ANY)
+                        set_all_on_page(0, (short) scroll_menu.vsize);
+                    break;
+                case MENUCMD_UNSELECT_PAGE:
+                    unset_all_on_page((short) scroll_menu.vpos,
+                                      scroll_menu.vpage);
+                    break;
+                case MENUCMD_UNSELECT_ALL:
+                    unset_all_on_page(0, (short) scroll_menu.vsize);
+                    break;
+                case MENUCMD_INVERT_PAGE:
+                    if (Inv_how == PICK_NONE)
+                        goto find_acc;
+                    if (Inv_how == PICK_ANY)
+                        invert_all_on_page((short) scroll_menu.vpos,
+                                           scroll_menu.vpage, 0);
+                    break;
+                case MENUCMD_INVERT_ALL:
+                    if (Inv_how == PICK_NONE)
+                        goto find_acc;
+                    if (Inv_how == PICK_ANY)
+                        invert_all_on_page(0, (short) scroll_menu.vsize, 0);
+                    break;
+                case MENUCMD_SEARCH:
+                    if (Inv_how != PICK_NONE) {
+                        char buf[BUFSZ];
+                        Gem_getlin("Search for:", buf);
+                        if (!*buf || buf[0] == '\033')
+                            break;
+                        for (it = invent_list; it; it = it->Gmi_next) {
+                            if (it->Gmi_identifier
+                                && strstr(it->Gmi_str, buf)) {
+                                it->Gmi_selected = TRUE;
+                                if (Inv_how != PICK_ANY) {
+                                    my_close_dialog(Inv_dialog, FALSE);
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    break;
+                default: /* MENUCMD_NONE or an unhandled menu cmd */
+                    goto find_acc;
+                }
+                break;
             find_acc:
                 if (Inv_how == PICK_NONE)
                     my_close_dialog(Inv_dialog, TRUE);
@@ -3207,23 +3298,29 @@ mar_display_nhwindow(winid wind)
         scroll_menu.vsize = num_text_lines;
         scroll_menu.vpos = 0;
         if (use_rip) {
-            if (!depack_img(planes < 4 ? "rip2.img" : "rip.img",
-                            &rip_image)) {
+            const char *ripfile = planes < 4
+                ? (GEM_IMAGE_NAME("RIP2.IMG", "rip2.img")) : planes < 8
+                ? (GEM_IMAGE_NAME("RIP16.IMG", "rip16.img"))
+                : (GEM_IMAGE_NAME("RIP.IMG", "rip.img"));
+            if (!depack_img(ripfile, &rip_image)) {
                 if (planes >= 16 && rip_image.palette) {
                     MFDB new_mfdb;
-                    if (build_truecolor_mfdb(&rip_image, &new_mfdb, planes)) {
-                        free(rip_image.addr);
-                        rip_image.addr = NULL;
+                    if (build_truecolor_mfdb(&rip_image, &new_mfdb, planes))
                         Rip_bild = new_mfdb;
-                    }
+                    test_free(rip_image.addr);
                 } else {
+                    /* Rip_bild takes over the raw image, as for tiles */
                     mfdb(&Rip_bild, (short *) rip_image.addr,
                          rip_image.img_w, rip_image.img_h, 1,
                          rip_image.planes);
-                    transform_img(&Rip_bild);
-                    if (rip_image.planes > 1 && rip_image.palette)
+                    rip_image.addr = NULL;
+                    if (!transform_img(&Rip_bild)) {
+                        /* draw_rip() skips a NULL image */
+                        test_free(Rip_bild.fd_addr);
+                    } else if (rip_image.planes > 1 && rip_image.palette) {
                         img_set_colors_ex(x_handle, rip_image.palette,
                                           rip_image.planes, 0);
+                    }
                 }
             }
             ub_lines.ub_code = draw_rip;
@@ -3266,14 +3363,9 @@ mar_display_nhwindow(winid wind)
         if (planes <= 8 && use_rip && normal_palette)
             img_set_colors(x_handle, normal_palette, planes);
         if (use_rip) {
-            if (Rip_bild.fd_addr
-                && Rip_bild.fd_addr != (short *) rip_image.addr)
-                free(Rip_bild.fd_addr);
-            Rip_bild.fd_addr = NULL;
+            test_free(Rip_bild.fd_addr);
             test_free(rip_image.palette);
-            rip_image.palette = NULL;
             test_free(rip_image.addr);
-            rip_image.addr = NULL;
         }
         ob_set_text(z_ob, QLINE, tmp_button);
         break;

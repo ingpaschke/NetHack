@@ -42,6 +42,30 @@ static int nh(enum nhc_id which)
     return nhc_id[which];
 }
 
+static void
+sync_menu_keys(void)
+{
+    static int host_id, sent;
+    static char previous[NUM_MENUCMDS];
+    char keys[NUM_MENUCMDS] = { 0 };
+    int cmd;
+
+    if (!host_id)
+        host_id = t8call_lookup(NHC_MENU_KEYS, NHC_MENU_KEYS_SIG);
+    if (host_id <= 0)
+        return;
+
+    for (cmd = MENUCMD_NONE + 1; cmd < NUM_MENUCMDS; cmd++)
+        keys[cmd] = get_menu_cmd_key(cmd);
+    if (!sent || memcmp(keys, previous, sizeof keys)) {
+        t8call(host_id, keys, (int) sizeof keys);
+        if (!t8call_errno) {
+            memcpy(previous, keys, sizeof keys);
+            sent = 1;
+        }
+    }
+}
+
 /* ---- row-batched glyphs (nh_glyphrow) ----------------------------
    consecutive print_glyph cells of one row go out as one nh_glyphrow
    post of NHC_CELL bytes per cell; any other RPC flushes the pending
@@ -402,9 +426,10 @@ void t800_rpc_cb(const char *name, void *ret_ptr, const char *fmt, ...)
     } else if (!strcmp(name, "display_nhwindow")) {
         /* blocking (--More--) needs the host's ack/key; a plain flush
            is void and pipelines */
-        if (a[1].i)
+        if (a[1].i) {
+            sync_menu_keys();
             t8call(nh(NHC_display), (int)a[0].i, 1);
-        else
+        } else
             t8call_post(nh(NHC_display), (int)a[0].i, 0);
     } else if (!strcmp(name, "destroy_nhwindow")) {
         t8call(nh(NHC_destroy), (int)a[0].i);
@@ -454,7 +479,10 @@ void t800_rpc_cb(const char *name, void *ret_ptr, const char *fmt, ...)
     } else if (!strcmp(name, "select_menu")) {
         static long sel[2 * NHC_MAXMENU];
         int nsel = 2 * NHC_MAXMENU;
-        long cnt = t8call(nh(NHC_menu_sel), (int)a[0].i, (int)a[1].i, sel, &nsel);
+        long cnt;
+
+        sync_menu_keys();
+        cnt = t8call(nh(NHC_menu_sel), (int)a[0].i, (int)a[1].i, sel, &nsel);
         if (t8call_errno)
             cnt = -1;
         /* clamp the host's count to what the reply carries */
@@ -527,7 +555,10 @@ void t800_rpc_cb(const char *name, void *ret_ptr, const char *fmt, ...)
             extlist_sent = 1;
         }
         {
-            long r = t8call(nh(NHC_extcmd));
+            long r;
+
+            sync_menu_keys();
+            r = t8call(nh(NHC_extcmd));
             if (ret_ptr) *(int *)ret_ptr = t8call_errno ? -1 : (int)r;
         }
     } else if (!strcmp(name, "mark_synch") || !strcmp(name, "wait_synch")) {
@@ -566,6 +597,7 @@ void t800_rpc_cb(const char *name, void *ret_ptr, const char *fmt, ...)
                         line[--l] = 0;
                     t8call(nh(NHC_putstr), (int)wid, 0, line);
                 }
+                sync_menu_keys();
                 t8call(nh(NHC_display), (int)wid, 1);
                 t8call(nh(NHC_destroy), (int)wid);
             }

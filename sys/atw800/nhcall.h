@@ -68,6 +68,10 @@ enum nhc_id {
 #define NHC_W_MENU    4
 #define NHC_W_TEXT    5
 
+/* Optional menu command keys, indexed by MENUCMD_* (zero means unbound). */
+#define NHC_MENU_KEYS "nh_menu_keys"
+#define NHC_MENU_KEYS_SIG "v:V"
+
 /* the host's protocol version, answered by nh_init */
 #define NHC_VERSION 5
 

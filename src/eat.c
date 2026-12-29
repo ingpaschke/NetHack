@@ -1,4 +1,4 @@
-/* NetHack 5.0	eat.c	$NHDT-Date: 1781973048 2026/06/20 16:30:48 $  $NHDT-Branch: NetHack-5.0 $:$NHDT-Revision: 1.354 $ */
+/* $NHDT-Header: NetHack 5.0 eat.c 2026/07/31_10:25:58 NetHack-5.0:1.358 $ */
 /* Copyright (c) Stichting Mathematisch Centrum, Amsterdam, 1985. */
 /*-Copyright (c) Robert Patrick Rankin, 2012. */
 /* NetHack may be freely redistributed.  See license for details. */
@@ -1863,6 +1863,7 @@ eatcorpse(struct obj *otmp)
     long rotted = 0L;
     int ll_conduct = 0;
     boolean stoneable,
+            zombifying = obj_has_timer(otmp, ZOMBIFY_MON),
             slimeable = (mnum == PM_GREEN_SLIME && !Slimed && !Unchanging
                          && !slimeproof(gy.youmonst.data)),
             glob = otmp->globby ? TRUE : FALSE;
@@ -1894,6 +1895,8 @@ eatcorpse(struct obj *otmp)
             rotted += 2L;
         else if (otmp->blessed)
             rotted -= 2L;
+        if (zombifying)
+            rotted += 5L;
     }
 
     /* 5.0: globs don't become tainted, they shrink away */
@@ -1980,6 +1983,10 @@ eatcorpse(struct obj *otmp)
         You("peck the eyeball with delight.");
     } else if (tp) {
         ; /* we've already delivered a message; don't add "it tastes okay" */
+    } else if (noncorporeal(&mons[mnum])) {
+        /* wraith should be the only noncorporeal corpse (traditional);
+           avoid "stringy","fatty",&c for it */
+        pline("This tastes %s", Hallucination ? "funny." : "remarkable!");
     } else {
         /* yummy is always False for omnivores, palatable always True */
         boolean yummy = (vegan(&mons[mnum])
@@ -2849,8 +2856,8 @@ doeat(void)
         }
     }
 
-    /* from floorfood(), &hands_obj means iron bars at current spot */
-    if (otmp == &hands_obj) {
+    /* from floorfood(), &pseudoobj[pseudo_hands] means iron bars at current spot */
+    if (Is_pseudoobj(otmp)) {
         /* hero in metallivore form is eating [diggable] iron bars
            at current location so skip the other assorted checks;
            operates as if digging rather than via the eat occupation */
@@ -3655,7 +3662,7 @@ floorfood(
                 c = yn_function(qbuf, ynqchars, 'n', TRUE);
             }
             if (c == 'y')
-                return &hands_obj;
+                return &pseudoobj[pseudo_hands];
             else if (c == 'q')
                 return (struct obj *) 0;
             ++getobj_else;

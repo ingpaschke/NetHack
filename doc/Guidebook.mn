@@ -1,4 +1,6 @@
-.\" $NHDT-Branch: NetHack-5.0 $:$NHDT-Revision: 1.652 $ $NHDT-Date: 1782274458 2026/06/23 23:14:18 $
+.\" $NHDT-Header: NetHack 5.0 Guidebook.mn 2026/09/25_23:45:30 NetHack-5.0:1.658 $
+.\" Copyright (c) Mike Stephenson 2002.
+.\" NetHack may be freely redistributed.  See license for details.
 .\"
 .\" This is an excerpt from the 'roff' man page from the 'groff' package.
 .\"+--
@@ -56,11 +58,11 @@
 .ds h0 NetHack Guidebook
 .ds h1 \" empty
 .ds h2 %
-.ds vr NetHack 5.0.0
+.ds vr NetHack 5.0.1
 .ds f0 \*(vr
 .ds f1 \" empty
 .\"DO NOT REMOVE NH_DATESUB .ds f2 Date(%B %-d, %Y)
-.ds f2 July 4, 2026
+.ds f2 December 23, 2026
 .
 .\" A note on some special characters:
 .\" \(lq = left double quote
@@ -5701,7 +5703,7 @@ An entry that maps a sound file to a user-specified message pattern.
 Each SOUND entry is broken down into the following parts:
 .PS "sound index"
 .PL MESG
-message window mapping (the only one supported in 5.0.0);
+message window mapping (the only one supported in 5.0.0 and beyond);
 .PL msgtype
 optional; message type to use, see \(lqConfiguring Message Types\(rq
 .PL pattern
@@ -6360,7 +6362,7 @@ Allows the following placeholders:
 .PL \f(CR%%\fP
 literal \(oq\f(CR%\fP\(cq
 .PL \f(CR%v\fP
-version (eg. \(lq\f(CR5.0.0\-0\fP\(rq)
+version (eg. \(lq\f(CR5.0.1\-0\fP\(rq)
 .PL \f(CR%u\fP
 game UID
 .PL \f(CR%t\fP
@@ -6392,7 +6394,7 @@ large unless it is actively maintained.
 .
 .lp
 CRASHREPORTURL\ =\ If set to
-\f(CRhttps://www.nethack.org/links/cr-5.0.0.html\fP
+\f(CRhttps://www.nethack.org/links/cr-5.0.1.html\fP
 and support is compiled in, brings up a browser window pre-populated with
 the information needed to report a problem if the game panics or ends
 up in an internally inconsistent state, or if the #bugreport command is
@@ -6878,6 +6880,12 @@ With sadness, the devteam would like to acknowledge and remember the past
 contributions from the late \fBRon Van Iwaarden\fP, who was the sole maintainer
 of NetHack for OS/2 for several past NetHack releases. Ron will be missed.
 .pg
+NetHack 5.0.1 was released on December 23, 2026 containing over 200 bug
+and security fixes. NetHack 5.0.1 brought back support for old
+m68k Mac and Atari, and for PowerPC Mac thanks to \fBIngo Paschke\fP.
+\fBRay Chason\fP provided some needed modernization to X11 font-handling.
+\fBJoris Goosen\fP added a Nintendo 3DS port.
+.pg
 The official NetHack web site is maintained by \fBKen Lorber\fP
 at
 .UR https://www.nethack.org/ .
@@ -6961,8 +6969,9 @@ Ingo Paschke	Mike Engber	Yitzhak Sapir
 .pg
 .\"Microsoft and MS-DOS are registered trademarks of Microsoft Corporation.
 .\"Lattice is a trademark of Lattice, Inc.
-.\"Atari and 1040ST are trademarks of Atari, Inc.
-.\"Amiga is a trademark of Commodore-Amiga, Inc
+.\"Atari and 1040ST are trademarks of Atari Interactive, Inc.
+.\"Amiga is a trademark of Commodore-Amiga, Inc.
+.\"Nintendo, Nintendo 3DS are trademarks of Nintendo Co., Ltd.
 .sm "Brand and product names are trademarks or registered trademarks \
 of their respective holders."
 .\"EOF

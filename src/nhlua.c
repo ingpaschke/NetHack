@@ -1,33 +1,18 @@
-/* NetHack 5.0	nhlua.c	$NHDT-Date: 1781973059 2026/06/20 16:30:59 $  $NHDT-Branch: NetHack-5.0 $:$NHDT-Revision: 1.168 $ */
+/* $NHDT-Header: NetHack 5.0 nhlua.c 2026/09/30_14:47:34 NetHack-5.0:1.175 $ */
 /*      Copyright (c) 2018 by Pasi Kallinen */
 /* NetHack may be freely redistributed.  See license for details. */
 
 #include "hack.h"
 #include "dlb.h"
 
-/* minimum and maximum LUA_VERSION_NUM expected by this version of NetHack */
-#ifndef NHL_MIN_VERSION_NUM_EXPECTED
-#define NHL_MIN_VERSION_NUM_EXPECTED 504
-#endif
-#ifndef NHL_MAX_VERSION_NUM_EXPECTED
+/* Sanity check: sandbox may be version specific.  Minimum and maximum LUA_VERSION_NUM
+ * expected by this version of NetHack. */
+#define NHL_MIN_VERSION_NUM_EXPECTED 505
 #define NHL_MAX_VERSION_NUM_EXPECTED 505
-#endif
-
-#ifndef LUA_VERSION_RELEASE_NUM
-#ifdef NHL_SANDBOX
-#undef NHL_SANDBOX
-#endif
-#endif
 
 #ifdef NHL_SANDBOX
 #include <setjmp.h>
 #endif
-
-/*
-#- include <lua5.3/lua.h>
-#- include <lua5.3/lualib.h>
-#- include <lua5.3/lauxlib.h>
-*/
 
 /*  */
 
@@ -138,6 +123,7 @@ typedef struct nhl_user_data {
 
 #ifdef NHL_SANDBOX
     jmp_buf jb;
+    int pcall_depth;    /* nhl_pcall() calls in progress */
 #endif
 } nhl_user_data;
 
@@ -1851,6 +1837,9 @@ tutorial(boolean entering)
         nhcore_call_available[NHCORE_ENTER_TUTORIAL]
             = nhcore_call_available[NHCORE_LEAVE_TUTORIAL]
                 = FALSE;
+    } else {
+        pline("Note that your AC changed because your armor has been "
+              "removed for the tutorial.");
     }
 }
 
@@ -2137,17 +2126,30 @@ nhl_pcall(lua_State *L, int nargs, int nresults, const char *name)
             nud->steps = nud->perpcall;
             nud->statctr = 0;
         }
-        if (setjmp(nud->jb)) {
-            /* panic, because we don't know if the game state is corrupt */
-            /* XXX can we get a lua stack trace as well? */
-            panic("Lua time exceeded %d:%s", nud->sid,
-                  nud->name ? nud->name : "(unknown)");
+        /* only the outermost call sets the jump: a nested call (a
+           selection iterator's callback, a des.room contents function)
+           has returned, and its frame is gone, by the time the outer
+           chunk can run out of steps */
+        if (!nud->pcall_depth) {
+            if (setjmp(nud->jb)) {
+                /* panic, because we don't know if the game state is
+                   corrupt */
+                /* XXX can we get a lua stack trace as well? */
+                panic("Lua time exceeded %d:%s", nud->sid,
+                      nud->name ? nud->name : "(unknown)");
+            }
         }
     }
+    if (nud)
+        nud->pcall_depth++;
 #endif
 
     rv = lua_pcall(L, nargs, nresults, 1);
 
+#ifdef NHL_SANDBOX
+    if (nud)
+        nud->pcall_depth--;
+#endif
     lua_remove(L, 1); /* remove handler */
 
 #ifdef NHL_SANDBOX
@@ -2308,6 +2310,7 @@ lua_State *
 nhl_init(nhl_sandbox_info *sbi)
 {
 #ifdef NHL_SANDBOX
+    /* Sanity check */
 #define SANDBOX_DOESNT_KNOW "sandbox doesn't know this Lua version: "
 if (LUA_VERSION_NUM < NHL_MIN_VERSION_NUM_EXPECTED
     || LUA_VERSION_NUM > NHL_MAX_VERSION_NUM_EXPECTED) {
@@ -2426,50 +2429,15 @@ DISABLE_WARNING_CONDEXPR_IS_CONSTANT
 const char *
 get_lua_version(void)
 {
-    nhl_sandbox_info sbi = { NHL_SB_VERSION, 1 * 1024 * 1024, 0,
-                             1 * 1024 * 1024 };
-
     if (gl.lua_ver[0] == 0) {
-        lua_State *L = nhl_init(&sbi);
-
-        if (L) {
-            size_t len = 0;
-            const char *vs = (const char *) 0;
-
-            /* LUA_VERSION yields "<major>.<minor>" although we check to see
-               whether it is "Lua-<major>.<minor>" and strip prefix if so;
-               LUA_RELEASE is <LUA_VERSION>.<LUA_VERSION_RELEASE> but doesn't
-               get set up as a lua global */
-            lua_getglobal(L, "_RELEASE");
-            if (lua_isstring(L, -1))
-                vs = lua_tolstring(L, -1, &len);
-#ifdef LUA_RELEASE
-            else
-                vs = LUA_RELEASE, len = strlen(vs);
-#endif
-            if (!vs) {
-                lua_getglobal(L, "_VERSION");
-                if (lua_isstring(L, -1))
-                    vs = lua_tolstring(L, -1, &len);
-#ifdef LUA_VERSION
-                else
-                    vs = LUA_VERSION, len = strlen(vs);
-#endif
-            }
-            if (vs && len < sizeof gl.lua_ver) {
-                if (!strncmpi(vs, "Lua", 3)) {
-                    vs += 3;
-                    if (*vs == '-' || *vs == ' ')
-                        vs += 1;
-                }
-                Strcpy(gl.lua_ver, vs);
-            }
-        }
-        nhl_done(L);
-#ifdef LUA_COPYRIGHT
+        nh_snprintf(__func__, __LINE__, gl.lua_ver, sizeof gl.lua_ver,
+                    "%d.%d.%d",
+                    LUA_VERSION_MAJOR_N,
+                    LUA_VERSION_MINOR_N,
+                    LUA_VERSION_RELEASE_N
+                   );
         if (sizeof LUA_COPYRIGHT <= sizeof gl.lua_copyright)
             Strcpy(gl.lua_copyright, LUA_COPYRIGHT);
-#endif
     }
     return (const char *) gl.lua_ver;
 }
@@ -3062,6 +3030,9 @@ nhlL_newstate(nhl_sandbox_info *sbi, const char *name)
             return 0;
         nud->L = NULL;
         nud->memlimit = sbi->memlimit;
+#ifdef NHL_SANDBOX
+        nud->pcall_depth = 0;
+#endif
         nud->perpcall = 0; /* set up below, if needed */
         nud->steps = 0;
         nud->osteps = 0;
@@ -3074,19 +3045,13 @@ nhlL_newstate(nhl_sandbox_info *sbi, const char *name)
         nud->sid = ++gl.lua_sid;
     }
 
-    lua_State *L = lua_newstate(nhl_alloc, nud
-#if LUA_VERSION_NUM >= 505
-                               , 0
-#endif
-                               );
+    lua_State *L = lua_newstate(nhl_alloc, nud , 0);
     if (!L)
         panic("NULL lua_newstate");
 
     if(nud) nud->L = L;
     lua_atpanic(L, nhl_panic);
-#if LUA_VERSION_NUM == 504
     lua_setwarnf(L, nhl_warn, L);
-#endif
 
 #ifdef NHL_SANDBOX
     if (nud && (sbi->steps || sbi->perpcall)) {

@@ -1,4 +1,4 @@
-/* NetHack 5.0	steed.c	$NHDT-Date: 1781973068 2026/06/20 16:31:08 $  $NHDT-Branch: NetHack-5.0 $:$NHDT-Revision: 1.132 $ */
+/* $NHDT-Header: NetHack 5.0 steed.c 2026/06/20_16:31:08 NetHack-5.0:1.138 $ */
 /* Copyright (c) Kevin Hugo, 1998-1999. */
 /* NetHack may be freely redistributed.  See license for details. */
 
@@ -351,7 +351,8 @@ mount_steed(
                          SUPPRESS_IT | SUPPRESS_INVISIBLE
                              | SUPPRESS_HALLUCINATION,
                          TRUE));
-        losehp(Maybe_Half_Phys(rn1(5, 10)), buf, NO_KILLER_PREFIX);
+        losehp(Maybe_Adjust_Phys(rn1(5, 10), STRANGE_OBJECT), buf,
+               NO_KILLER_PREFIX);
         return (FALSE);
     }
 
@@ -609,7 +610,8 @@ dismount_steed(
         if (!have_spot)
             have_spot = landing_spot(&cc, reason, 1);
         if (!ulev && !ufly) {
-            losehp(Maybe_Half_Phys(rn1(10, 10)), "riding accident",
+            losehp(Maybe_Adjust_Phys(rn1(10, 10), STRANGE_OBJECT),
+                   "riding accident",
                    KILLED_BY_AN);
             set_wounded_legs(BOTH_SIDES, (int) HWounded_legs + rn1(5, 5));
             repair_leg_damage = FALSE;
@@ -913,8 +915,8 @@ place_monster(struct monst *mon, coordxy x, coordxy y)
         x = y = 0;
     }
     if ((mon == u.usteed && !gi.in_steed_dismounting)
-        /* special case is for convoluted vault guard handling */
-        || (DEADMONSTER(mon) && !PARKEDMONSTER(mon))) {
+        /* dead vault guards stay at <0,0> until their fake corridor is cleared */
+        || (DEADMONSTER(mon) && !(mon->isgd && x == 0 && y == 0))) {
         describe_level(buf, 0);
         impossible("placing %s onto map, mstate:%lx, on %s?",
                    (mon == u.usteed) ? "steed" : "defunct monster",

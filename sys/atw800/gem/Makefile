@@ -16,7 +16,7 @@ CFLAGS  = -c -O2 -m68000 -I$(T8HOST)/include -I.. \
 	-I$(NH)/include -I$(NH)/sys/atari -I$(NH)/win/gem \
 	-I$(NH)/win/share -I$(NH)/lib/e_gem \
 	-DNOTTYGRAPHICS -DNO_TERMS \
-	-DCROSSCOMPILE -DCROSSCOMPILE_TARGET -DCROSS_TO_ATARI $(XCFLAGS)
+	-DCROSSCOMPILE -DCROSSCOMPILE_TARGET -DCROSS_TO_ATARI -DATW800_GEM_HOST $(XCFLAGS)
 LFLAGS  = -m68000 -Wl,--mprg-flags=0x01
 LIBS    = -L$(T8HOST)/lib -lt8host -L$(NH)/lib/e_gem -le_gem -lgem
 

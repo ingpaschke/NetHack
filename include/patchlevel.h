@@ -1,4 +1,4 @@
-/* NetHack 5.0	patchlevel.h	$NHDT-Date: 1781973085 2026/06/20 16:31:25 $  $NHDT-Branch: NetHack-5.0 $:$NHDT-Revision: 1.310 $ */
+/* $NHDT-Header: NetHack 5.0 patchlevel.h 2026/10/27_00:19:44 NetHack-5.0:1.314 $ */
 /* Copyright (c) Stichting Mathematisch Centrum, Amsterdam, 1985. */
 /*-Copyright (c) Michael Allison, 2012. */
 /* NetHack may be freely redistributed.  See license for details. */
@@ -7,12 +7,14 @@
 #define PATCHLEVEL_H
 
 /* NetHack 5.0.x */
+/* CAUTION: Do not change the format of the next 2 lines without
+ * adjusting the code for $PREFIX-Ver in DEVEL. */
 #define VERSION_MAJOR 5
 #define VERSION_MINOR 0
 /*
  * PATCHLEVEL is updated for each release.
  */
-#define PATCHLEVEL 0
+#define PATCHLEVEL 1
 /*
  * Incrementing EDITLEVEL can be used to force invalidation of old bones
  * and save files.
@@ -30,7 +32,7 @@
 /*
  * Development status of this NetHack version.
  */
-#define NH_DEVEL_STATUS NH_STATUS_POSTRELEASE
+#define NH_DEVEL_STATUS NH_STATUS_RELEASED
 
 #ifndef DEBUG  /* allow tool chains to define without causing warnings */
 #define DEBUG
@@ -67,10 +69,30 @@
  * to individual level files matter; changes to general game state don't)
  * but the extra complexity to support that is not worth the effort.]
  */
-/*#define VERSION_COMPATIBILITY 0x05000000L*/
+#define VERSION_COMPATIBILITY 0x05000000L
 
 /****************************************************************************/
 /* Version 5.0.x */
+
+/*  Patch 1, December 23, 2026
+ *
+ *  Several security fixes.
+ *  Monsters marked off-the-map while still on svl.level.monlist.could bank
+ *    movement credits, which would then get used up in rapid succession if
+ *    placed on the map (steed that hero dismounts from, whether intentionally
+ *    or unintentionally, or bones files; possibly migration to another level.
+ *  Spurious messages were issued repeatedly when a vault guard was parked
+ *    off the map at 0,0 and intended to be hidden from display.
+ *  The monster id's associated with usteed and ustuck were not being written
+ *    to the checkpoint file, so recover capability from a sudden game halt
+ *    was lost if the hero was riding or swallowed at the time the game
+ *    ceased.
+ *  Spellcasting monsters were summoning more often than intended, causing a
+ *    balance issue.
+ *  New or revived platforms/ports: old MAC68K, old MAC PowerPC,
+ *                                  Atari, Nintendo 3DS
+ *  Refer to doc/fixes5-0-1.txt for a complete list of fixes and changes.
+ */
 
 /*
  *  NetHack 5.0.0, May 2, 2026
@@ -78,6 +100,7 @@
  *  Sources changed to be compliant with the C99 standard.
  *  level compiler, dungeon compiler, and quest text all replaced with
  *    Lua alternatives.
+ *  New or revived platforms/ports: Amiga
  *  Refer to doc/fixes5-0-0.txt for a complete list of fixes and changes.
  *
  */
@@ -110,6 +133,7 @@
  *      variations (default, ray, 340) in sys/winnt/nttty.c
  *  curses: cherry-picked selectsaved code from 5.0 for menu of save files
  *  NetHackW: fix delayed rendering of cursor when using farlook
+ *  Refer to doc/fixes3-6-7.txt for a complete list of fixes and changes.
  */
 
 /*  Patch 6, March 8, 2020
@@ -121,6 +145,7 @@
  *      empty
  *  avoid #wizrumorcheck crash if either 'rumors.tru' or 'rumors.fal' or both
  *      were empty when makedefs built 'rumors'
+ *  Refer to doc/fixes3-6-6.txt for a complete list of fixes and changes.
  */
 
 /*  Patch 5, January 27, 2020
@@ -139,6 +164,7 @@
  *  Windows: includes a fix from a 3.6.4 post-release update where
  *      OPTIONS=map_mode:fit_to_screen could cause a game start failure
  *  Windows: users with C-locale unmappable names could get game start failure
+ *  Refer to doc/fixes3-6-5.txt for a complete list of fixes and changes.
  */
 
 /*  Patch 4, December 18, 2019
@@ -165,6 +191,7 @@
  *  fix compilation on platforms that split the ncurses and tinfo libraries
  *  Windows: allow all game files to be on a portable device via the sysconf
  *      option 'portable_device_paths'
+ *  Refer to doc/fixes3-6-4.txt for a complete list of fixes and changes.
  */
 
 /*  Patch 3, December 5, 2019
@@ -202,6 +229,7 @@
  *  Allowed the msdos implementation to build with curses and PDCurses
  *  Included over 100 other fixes and improvements as outlined in
  *     doc/fixes36.3 (later renamed doc/fixes3-6-3.txt)
+ *  Refer to doc/fixes3-6-3.txt for a complete list of fixes and changes.
  */
 
 /*  Patch 2, May 7, 2019
@@ -216,12 +244,14 @@
  *  Windows console tty via use of a back buffer
  *  Mac OS X build improvements and inclusion of an Xcode project
  *  Adopted the community curses window port
+ *  Refer to doc/fixes3-6-2.txt for a complete list of fixes and changes.
  */
 
 /*  Patch 1, April 27, 2018
  *
  *  Over four hundred and seventy bug fixes and improvements as outlined in
  *      doc/fixes36.1 (later renamed to doc/fixes3-6-1.txt)
+ *  Refer to doc/fixes3-6-1.txt for a complete list of fixes and changes.
  */
 
 /*
@@ -231,6 +261,7 @@
  *  Some code reorganization.
  *  Some new features.
  *  Variations of some community patches rolled in.
+ *  Refer to doc/fixes3-6-0.txt for a complete list of fixes and changes.
  */
 
 /****************************************************************************/
