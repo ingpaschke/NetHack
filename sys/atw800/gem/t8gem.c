@@ -2,12 +2,15 @@
  * ATW link, then serve the iserver protocol with the windowproc RPC
  * rendered through the GEM engine (rpcgem.c + win/gem/wingem1.c).
  *
- * Usage:  t8gem [-a HEXADDR] [-v] image.btl
+ * Usage:  t8gem [-a HEXADDR] [-v] [-l|-m] [image.btl|image.btz]
  * Run it from the game directory (dat files, save/).
  */
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <errno.h>
 #include <mint/osbind.h>
 #include <gem.h>
 #include <e_gem.h>
@@ -18,6 +21,7 @@
 
 extern void gemsrv_register(void);
 extern void gemsrv_set_log(void (*fn)(const char *));
+extern int rpcgem_finish(int);
 extern void rpcgem_register(void);      /* rpcgem.c: the windowport handlers */
 #include "t8call_srv.h"
 
@@ -308,7 +312,7 @@ static long read_hz200(void)
 static const char *missing_asset(void)
 {
     static const char *req[] = {
-        "gem_rsc.rsc", "nh16.img", "nh32.img", "nh2.img", 0
+        "gem_rsc.rsc", "nh16.img", "nh32.img", "nh2.img", "nhdat", 0
     };
     int i;
     for (i = 0; req[i]; i++) {
@@ -326,9 +330,18 @@ static void asset_alert(const char *name)
     FILE *lg = T8LOG_OPEN("a");
     if (lg) { fprintf(lg, "FATAL: missing host file %s\n", name); fclose(lg); }
     /* [3] = stop icon; keep lines <= 30 chars (AES limit) */
-    sprintf(buf, "[3][NetHack GEM host:|missing file  %s|Copy the .IMG and .RSC|files next to NETHACK.PRG][ Quit ]",
+    sprintf(buf, "[3][NetHack GEM host:|missing file  %s|Copy all release files|next to NETHACK.PRG][ Quit ]",
             name);
     (void)form_alert(1, buf);
+}
+
+static int readable(const char *path)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f)
+        return 0;
+    fclose(f);
+    return 1;
 }
 
 int main(int argc, char **argv)
@@ -337,53 +350,76 @@ int main(int argc, char **argv)
     const char *path = 0;
     long i;
     int rc, fpga_init = 0;
-    int memboot = 0;                    /* -m or a MEMBOOT flag: memory boot */
+    int memboot = -1; /* unspecified until arguments have been parsed */
 
 #ifdef T8_RELEASE
     t8log_name = 0;                     /* no t8log.txt in a release build */
 #endif
     for (i = 1; i < argc; i++) {
-        if (argv[i][0] == '-' && argv[i][1] == 'n') {
+        if (!strcmp(argv[i], "-noring") || !strcmp(argv[i], "-n")) {
             sp_no_ring = 1;             /* -noring */
         } else if (argv[i][0] == '-' && argv[i][1] == 'v' && !argv[i][2]) {
             base = T8BOOT_BASE_VIRTUAL;
         } else if (argv[i][0] == '-' && argv[i][1] == 'm' && !argv[i][2]) {
+            if (memboot == 0) {
+                fail("Choose either -l or -m.");
+                return 1;
+            }
             memboot = 1;             /* mkboot -Z image via shared memory */
         } else if (argv[i][0] == '-' && argv[i][1] == 'L' && !argv[i][2]) {
             fpga_init = 1;              /* -L: fpgabios +0x20 link-adapter init */
         } else if (argv[i][0] == '-' && argv[i][1] == 'l' && !argv[i][2]) {
+            if (memboot == 1) {
+                fail("Choose either -l or -m.");
+                return 1;
+            }
             memboot = 0;             /* force link boot (A/B) */
-        } else if (argv[i][0] == '-' && argv[i][1] == 'a' && i + 1 < argc) {
-            base = strtoul(argv[++i], 0, 16);
+        } else if (argv[i][0] == '-' && argv[i][1] == 'a' && !argv[i][2] && i + 1 < argc) {
+            char *end;
+            errno = 0;
+            base = strtoul(argv[++i], &end, 16);
+            if (errno || *end || !base || argv[i][0] == '-') {
+                fail("Invalid link address.");
+                return 1;
+            }
         } else if (argv[i][0] != '-' && !path) {
             path = argv[i];
         } else {
-            host_puts("usage: NETHACK [-a HEXADDR] [-m] image\r\n");
+            host_puts("usage: NETHACK [-a HEXADDR] [-l|-m] [image]\r\n");
             return 1;
         }
     }
+    if (readable("NORING"))
+        sp_no_ring = 1;
+    if (path) {
+        const char *ext = strrchr(path, '.');
+        int mode = ext && !strcasecmp(ext, ".btz") ? 1
+                   : ext && !strcasecmp(ext, ".btl") ? 0 : -1;
+        if (mode >= 0 && memboot >= 0 && mode != memboot) {
+            fail("Use .BTL with -l or .BTZ with -m.");
+            return 1;
+        }
+        if (memboot < 0)
+            memboot = mode == 1;
+    }
+    if (memboot < 0) {
+        memboot = readable("MEMBOOT");
+        if (memboot && readable("LINKBOOT")) {
+            fail("Both MEMBOOT and LINKBOOT present. Remove one.");
+            return 1;
+        }
+    }
+    if (memboot && (base & 0x00ffffffUL) == T8BOOT_BASE_TRAM) {
+        fail("TRAM requires link boot (-l).");
+        return 1;
+    }
     if (!path)
-        path = memboot ? "nethack.btz"   /* desktop launch: packed image */
-                       : "nethack.btl"; /* -l with no image: link image */
-
-    {   /* flag files next to the PRG for desktop launches without args */
-        FILE *nf = fopen("NORING", "r");
-        if (nf) {
-            fclose(nf);
-            sp_no_ring = 1;
-        }
-        nf = fopen("LINKBOOT", "r");
-        if (nf) {
-            fclose(nf);
-            memboot = 0;             /* desktop opt-out of memory boot */
-            path = "nethack.btl";    /* link boot needs a -z/link image */
-        }
-        nf = fopen("MEMBOOT", "r");
-        if (nf) {
-            fclose(nf);
-            memboot = 1;             /* T425/FPGA: shared-memory boot */
-            path = "nethack.btz";
-        }
+        path = memboot ? "nethack.btz" : "nethack.btl";
+    if (!readable(path)) {
+        Cconws(path);
+        Cconws("\r\n");
+        fail("Cannot open boot image.");
+        return 1;
     }
 
     {   /* fail legibly on a missing host file */
@@ -425,7 +461,7 @@ int main(int argc, char **argv)
     rpcgem_register();                  /* the windowport, as t8call handlers */
     /* gemrpc: serve a transputer program's own AES/VDI calls */
     gemsrv_register();
-    rc = sp_serve();
+    rc = rpcgem_finish(sp_serve());
     {
         FILE *lg = T8LOG_OPEN("a");
         if (lg) {
@@ -444,6 +480,10 @@ int main(int argc, char **argv)
     }
     if (rc < 0) {
         fail("link error while serving");
+        return 1;
+    }
+    if (rc) {
+        fail("Game exited with an error.");
         return 1;
     }
     (void)Cconws("t8gem: game exited\r\n-- key --\r\n");

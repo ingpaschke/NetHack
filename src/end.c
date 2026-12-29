@@ -403,14 +403,19 @@ panic VA_DECL(const char *, str)
     if (program_state.panicking++)
         NH_abort(NULL); /* avoid loops - this should never happen*/
 
+#ifdef ATW800
+    boolean printed = iflags.window_inited;
     /* format the reason first: window ports that lose raw_print output
        once exit_nhwindows() has run can still show it below */
     (void) vsnprintf(buf, sizeof buf, str, VA_ARGS);
+#endif
 
     gb.bot_disabled = TRUE;
     if (iflags.window_inited) {
         raw_print("\r\nOops...");
+#ifdef ATW800
         raw_print(buf);
+#endif
         wait_synch(); /* make sure all pending output gets flushed */
         if (soundprocs.sound_exit_nhsound)
             (*soundprocs.sound_exit_nhsound)("panic");
@@ -461,7 +466,13 @@ panic VA_DECL(const char *, str)
     }
 #endif /* !MICRO */
 
+#ifdef ATW800
+    if (!printed)
+        raw_print(buf);
+#else
+    (void) vsnprintf(buf, sizeof buf, str, VA_ARGS);
     raw_print(buf);
+#endif
     paniclog("panic", buf);
 
 #ifdef WIN32

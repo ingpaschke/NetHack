@@ -1057,8 +1057,13 @@ set_savefile_name(boolean regularize_it)
 #if defined(MSDOS)
     if (strlen(gs.SAVEP) < (SAVESIZE - 1))
         Strcpy(gs.SAVEF, gs.SAVEP);
+#ifdef ATW800
+    regoffset = (int) strlen(gs.SAVEF);
+    (void) strncat(gs.SAVEF, atw_file_stem(), SAVESIZE - 1 - regoffset);
+#else
     if (strlen(gs.SAVEF) < (SAVESIZE - 1))
         (void) strncat(gs.SAVEF, svp.plname, (SAVESIZE - strlen(gs.SAVEF)));
+#endif
 #endif
 #if defined(MAC68K)
     /* Mac: "<plname>.sav" (extension added below); macfile.c puts it
@@ -2271,6 +2276,8 @@ make_lockname(const char *filename UNUSED_conditional, char *lockname)
             *semi_colon = '\0';
     }
     Strcat(lockname, ".lock;1");
+#elif defined(ATW800)
+    Strcat(lockname, ".lck");
 #else
     Strcat(lockname, "_lock");
 #endif
@@ -2883,18 +2890,41 @@ testinglog(const char *filenm,   /* ad hoc file name */
 
 /* ----------  BEGIN INTERNAL RECOVER ----------- */
 
+#ifdef ATW800
+/* The first two fields of savelev() identify the session and ledger.
+   Check them before incorporating each file into a reconstructed save. */
+static boolean
+atw_level_matches(int fd, int pid, int level)
+{
+    int saved_pid;
+    xint8 ledger;
+
+    return read(fd, &saved_pid, sizeof saved_pid) == sizeof saved_pid
+           && saved_pid == pid
+           && read(fd, &ledger, sizeof ledger) == sizeof ledger
+           && ledger == level
+           && lseek(fd, 0L, SEEK_END) > (off_t) (sizeof saved_pid + sizeof ledger)
+           && lseek(fd, 0L, SEEK_SET) == 0L;
+}
+#endif
+
 extern uchar critical_sizes[], cscbuf[];  /* version.c */
 
 boolean
 recover_savefile(void)
 {
     NHFILE *gnhfp, *lnhfp, *snhfp;
-    int lev, savelev, hpid,
-        pltmpsiz, cscount = get_critical_size_count();
+    int lev, savelev, hpid, pltmpsiz;
+#ifndef ATW800
+    int cscount = get_critical_size_count();
+#endif
     xint8 levc;
     struct version_info version_data;
     int processed[256];
-    char savename[SAVESIZE], errbuf[BUFSZ], indicator, file_cscount;
+    char savename[SAVESIZE], errbuf[BUFSZ];
+#ifndef ATW800
+    char indicator, file_cscount;
+#endif
     char tmpplbuf[PL_NSIZ_PLUS];
     const char *savewrite_failure = (const char *) 0;
     off_t filesz = 0;
@@ -2917,7 +2947,15 @@ recover_savefile(void)
     }
     filesz = lseek(gnhfp->fd, 0L, SEEK_END);
     (void) lseek(gnhfp->fd, 0L, SEEK_SET);
-    if ((size_t) filesz <  (sizeof hpid
+#ifdef ATW800
+    if (filesz < 0 || (size_t) filesz <= 2 * sizeof(int) + sizeof savename
+        + 2 + get_critical_size_count() + sizeof version_data
+        + sizeof pltmpsiz + sizeof tmpplbuf) {
+        close_nhfile(gnhfp);
+        return FALSE;
+    }
+#else
+    if ((size_t) filesz < (sizeof hpid
                    + sizeof lev
                    + sizeof savename
                    + sizeof indicator
@@ -2939,6 +2977,7 @@ recover_savefile(void)
             /* savefile doesn't exist, so fall through */
         }
     }
+#endif
     if (read(gnhfp->fd, (genericptr_t) &hpid, sizeof hpid) != sizeof hpid) {
         raw_printf("\n%s\n%s\n",
                    "Checkpoint data incompletely written"
@@ -2956,6 +2995,18 @@ recover_savefile(void)
         close_nhfile(gnhfp);
         return FALSE;
     }
+#ifdef ATW800
+    /* Never rebuild from an incompatible or unrelated checkpoint. */
+    if (savelev < 1 || savelev > 127
+        || read(gnhfp->fd, savename, sizeof savename) != sizeof savename
+        || validate(gnhfp, gl.lock, TRUE, UTD_QUIETLY) != SF_UPTODATE
+        || get_plname_from_file(gnhfp, tmpplbuf, sizeof tmpplbuf, TRUE)
+        || strcmpi(tmpplbuf, svp.plname)) {
+        close_nhfile(gnhfp);
+        return FALSE;
+    }
+    pltmpsiz = sizeof tmpplbuf;
+#else
     if ((read(gnhfp->fd, (genericptr_t) savename, sizeof savename)
          != sizeof savename)
         || (read(gnhfp->fd, (genericptr_t) &indicator, sizeof indicator)
@@ -2975,6 +3026,8 @@ recover_savefile(void)
         close_nhfile(gnhfp);
         return FALSE;
     }
+
+#endif /* ATW800 */
 
     /* save file should contain:
      *  format indicator (1 byte)
@@ -3032,7 +3085,11 @@ recover_savefile(void)
     if (savewrite_failure)
         goto cleanup;
 
-    if (!copy_bytes(lnhfp->fd, snhfp->fd)) {
+    if (
+#ifdef ATW800
+        !atw_level_matches(lnhfp->fd, hpid, savelev) ||
+#endif
+        !copy_bytes(lnhfp->fd, snhfp->fd)) {
         close_nhfile(gnhfp);
         close_nhfile(snhfp);
         close_nhfile(lnhfp);
@@ -3060,8 +3117,13 @@ recover_savefile(void)
             if (lnhfp) {
                 /* any or all of these may not exist */
                 levc = (xint8) lev;
-                (void) write(snhfp->fd, (genericptr_t) &levc, sizeof(levc));
-                if (!copy_bytes(lnhfp->fd, snhfp->fd)) {
+                if (
+#ifdef ATW800
+                    !atw_level_matches(lnhfp->fd, hpid, lev) ||
+#endif
+                    write(snhfp->fd, (genericptr_t) &levc, sizeof levc)
+                        != sizeof levc
+                    || !copy_bytes(lnhfp->fd, snhfp->fd)) {
                     close_nhfile(lnhfp);
                     close_nhfile(snhfp);
                     delete_savefile();

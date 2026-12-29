@@ -36,13 +36,20 @@
 #define TEXTCOLOR
 #define MENUCOLORS
 
-/* dat/ packed into one nhdat: only nhdat, config, sysconf, record and
-   the save/level/bones files are opened on the FAT host */
+/* Help pages live in nhdat except for the license and port instructions. */
 #define DLB
 #define DLBFILE "nhdat"
+#undef LICENSE
+#define LICENSE "license.txt"
+#undef PORT_HELP
+#define PORT_HELP "readme.txt"
 
 /* 16KB stdio buffer for level/save files; each flush is a link round trip */
 #define SFSTRUCT_BUFFERING
+#define SELF_RECOVER
+
+void atw_prepare_game(void);
+const char *atw_file_stem(void);
 
 /* wins the #ifndef PORT_ID block in global.h */
 #ifdef PORT_ID
@@ -50,9 +57,10 @@
 #endif
 #define PORT_ID "ATW800"
 
-/* pcmain.c gets these from <direct.h> on DOS; libt800 provides them */
-char *getcwd(char *, long);
-int chdir(const char *);
+/* File operations are provided by libt800. */
+#include <unistd.h>
+int setmode(int, int);
+void msleep(unsigned);
 
 /* open() mode bits used by files.c; the link file protocol ignores them */
 #ifndef S_IREAD

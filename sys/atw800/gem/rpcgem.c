@@ -78,6 +78,10 @@ extern void mar_clear_messagewin(void);
 extern void mar_clear_map(void);
 extern void mar_curs(short, short);
 extern void mar_more(void);
+extern void mar_restore_message(const char *);
+extern short mar_kbhit(void);
+extern long yn_number;
+extern void panic(const char *, ...);
 extern void mar_add_message(const char *);
 extern char *mar_ask_name(void);
 extern void mar_add_status_str(const char *, short);
@@ -89,6 +93,7 @@ void crash_checkpoint(const char *tag) { (void)tag; }
 extern void mar_status_dirty(void);
 extern void mar_putstr_text(winid, short, const char *, short);
 extern void mar_print_char(winid, coordxy, coordxy, char, short);
+extern void mar_use_menu(winid);
 extern void mar_add_menu(winid, Gem_menu_item *);
 extern void mar_reverse_menu(void);
 extern void mar_set_menu_title(const char *);
@@ -135,11 +140,16 @@ static short curr_status_line;
 
 /* messages arriving before the AES is up */
 static char preinit[1024];
-static int preinit_len;
+static int preinit_len, exit_result, started;
+static long display_flags = NHC_PETS | NHC_HPBAR;
+static unsigned long active_fields = ~0UL;
+static int invert_mode = 1, msg_limit = 20;
+static unsigned char cond_style[2 * NHC_CONDITIONS];
+static int styled_conditions;
 
 static void msg_or_buffer(const char *s)
 {
-    if (gem_up) {
+    if (gem_up && WIN_MESSAGE >= 0) {
         mar_add_message(s);
         return;
     }
@@ -159,6 +169,8 @@ void rpcgem_console(const char *s, int n)
         char c = s[i];
         if (c == '\n' || len == (int)sizeof line - 1) {
             line[len] = 0;
+            if (!strncmp(line, "RESULT ", 7))
+                exit_result = atoi(line + 7);
             /* drop the transputer's boot diagnostics ("t800 nethack: ...")
                and libc's exit status line ("RESULT 0", on stderr) */
             if (len && (!strncmp(line, "t800 nethack:",
@@ -177,6 +189,22 @@ void rpcgem_console(const char *s, int n)
         } else if (c != '\r')
             line[len++] = c;
     }
+}
+
+/* Early failures have no message window. Flush them after closing GEM. */
+int rpcgem_finish(int rc)
+{
+    int off;
+    if (gem_up) {
+        mar_exit_nhwindows();
+        gem_up = 0;
+    }
+    if (rc || exit_result || !started)
+        for (off = 0; off < preinit_len; off += strlen(preinit + off) + 1) {
+            Cconws(preinit + off);
+            Cconws("\r\n");
+        }
+    return rc ? rc : exit_result;
 }
 
 static short numpad_state;          /* iflags.num_pad, see key_common */
@@ -227,6 +255,10 @@ static const struct { unsigned long m; const char *nm; } cond_tab[] = {
     { 0x00000040L, "Fly" },    { 0x00010000L, "Ride" },
     { 0x00000800L, "Held" },   { 0x20000000L, "Holding" },
     { 0x00000200L, "Grab" },   { 0x04000000L, "Trap" },
+    { 0x00000001L, "Bare-handed" }, { 0x00000004L, "Busy" },
+    { 0x00000020L, "Iron" },   { 0x00001000L, "Icy" },
+    { 0x00080000L, "Slippery" }, { 0x00800000L, "Submerged" },
+    { 0x02000000L, "Tethered" }, { 0x10000000L, "Wounded" },
 };
 
 /* both status lines with per-cell colour and attribute arrays for
@@ -235,8 +267,8 @@ static void status_lines(char *l1, char *c1, char *a1,
                          char *l2, char *c2, char *a2, int max)
 {
     /* line 2 includes BL_CAP (9, encumbrance e.g. "Stressed") */
-    static const int o1[] = { 0, 1, 2, 3, 4, 5, 6, 7 };
-    static const int o2[] = { 20, 10, 18, 19, 11, 12, 14, 13, 21, 16, 17, 9 };
+    static const int o1[] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 23, 24, 25, 26 };
+    static const int o2[] = { 20, 10, 18, 19, 11, 12, 14, 13, 21, 15, 16, 17, 9 };
     unsigned int i;
     int p, f, k, start, len, bar;
 
@@ -251,7 +283,7 @@ static void status_lines(char *l1, char *c1, char *a1,
             seg(l1, c1, a1, &p, fldname[f], stfcolor[f], stfattr[f]);
         seg(l1, c1, a1, &p, stf[f], stfcolor[f], stfattr[f]);
         /* hitpointbar: inverse strip over the leading part of the title */
-        if (f == 0 && hpbar_pct >= 0) {
+        if (f == 0 && (display_flags & NHC_HPBAR) && hpbar_pct >= 0) {
             len = p - start;
             bar = (len * hpbar_pct) / 100;
             if (bar < 1 && hpbar_pct > 0)
@@ -276,14 +308,18 @@ static void status_lines(char *l1, char *c1, char *a1,
             seg(l2, c2, a2, &p, fldname[f], stfcolor[f], stfattr[f]);
         seg(l2, c2, a2, &p, stf[f], stfcolor[f], stfattr[f]);
     }
-    /* active conditions (Conf, Stun, Blind, ...) with default hilites */
+    /* Version 5 supplied only a mask, so retain its default colors. */
     for (i = 0; i < sizeof cond_tab / sizeof cond_tab[0]; i++)
-        if ((conds & cond_tab[i].m) && p < max - 12) {
+        if ((conds & cond_tab[i].m) && p < max - 16) {
             int major = (cond_tab[i].m & COND_MAJOR) != 0;
+            unsigned long mask = cond_tab[i].m;
+            int pos = 0;
+            while (mask >>= 1)
+                pos += 2;
             seg(l2, c2, a2, &p, " ", 8, 0);
             seg(l2, c2, a2, &p, cond_tab[i].nm,
-                major ? 1 /*CLR_RED*/ : 11 /*CLR_YELLOW*/,
-                major ? RG_INV : 0);
+                styled_conditions ? cond_style[pos] : (major ? 1 : 11),
+                styled_conditions ? cond_style[pos + 1] : (major ? RG_INV : 0));
         }
     l2[p] = 0;
 }
@@ -364,7 +400,7 @@ static void glyph_cell(long w, long x, long y, long ch, long color,
     if (tile >= 0 && mar_set_tile_mode(-1)) {
         mar_print_glyph((winid)w, (short)(x - 1), (short)y,
                         (short)tile, (short)(bktile >= 0 ? bktile : 0));
-        if (flags & 0x10)           /* MG_PET */
+        if ((display_flags & NHC_PETS) && (flags & 0x10))           /* MG_PET */
             mar_add_pet_sign((winid)w, (short)(x - 1), (short)y);
     } else {
         color &= 0xff;
@@ -406,7 +442,7 @@ static int ext_menu_pick(void)
         Gem_menu_item *it = (Gem_menu_item *)malloc(sizeof *it);
         char line[64];
         if (!it)
-            break;
+            panic("Out of command menu memory");
         sprintf(line, "? - %s", ext_tab[i].name); /* '?' -> accel key */
         it->Gmi_next = 0;
         it->Gmi_glyph = RPC_NO_GLYPH;
@@ -421,7 +457,7 @@ static int ext_menu_pick(void)
         it->Gmi_str = strdup(line);
         if (!it->Gmi_str) {
             free(it);
-            break;
+            panic("Out of command text memory");
         }
         mar_add_menu((winid)w, it);
     }
@@ -430,7 +466,7 @@ static int ext_menu_pick(void)
     mar_set_accelerators();
     mar_set_menu_type(1);                          /* PICK_ONE */
     mar_display_nhwindow((winid)w);                /* modal */
-    for (g = mar_hol_inv(); g; g = g->Gmi_next)
+    for (g = mar_menu_cancelled() ? NULL : mar_hol_inv(); g; g = g->Gmi_next)
         if (g->Gmi_selected) {
             chosen = (int)(g->Gmi_identifier - 1);
             break;
@@ -456,11 +492,35 @@ static void trace(const char *what)
 #define trace(what) ((void) 0)
 #endif
 
+static void h_settings(struct t8call_ctx *c)
+{
+    long changed = display_flags ^ A(0);
+    int f;
+    display_flags = A(0);
+    active_fields = (unsigned long) A(1);
+    invert_mode = A(2);
+    if (A(3) >= 20 && A(3) <= NHC_HISTORY_MAX)
+        msg_limit = A(3);
+    for (f = 0; f < NFLD; ++f)
+        if (!(active_fields & (1UL << f)))
+            stf[f][0] = 0;
+    if (!(active_fields & (1UL << 22)))
+        conds = 0;
+    if (!(active_fields & (1UL << 18)))
+        hpbar_pct = -1;
+    st_dirty = 1;
+    if (gem_up && (changed & NHC_ASCII)) {
+        mar_set_tile_mode(!(display_flags & NHC_ASCII));
+        if (WIN_MAP >= 0)
+            mar_clear_map();
+    }
+}
+
 static void h_init(struct t8call_ctx *c)
 {
     trace("init");
     (void) A(0);
-    mar_set_tile_mode(1);           /* tiles (NH16.IMG etc.) */
+    mar_set_tile_mode(!(display_flags & NHC_ASCII));
     mar_set_tilex(16);
     mar_set_tiley(16);
     mar_set_msg_align(1);           /* top */
@@ -473,11 +533,6 @@ static void h_init(struct t8call_ctx *c)
         }
         breadcrumb("nh_init: GEM up");
         gem_up = 1;
-        {
-            /* enable the RPC-only wingem1.c behaviour */
-            extern int wingem_rpc;
-            wingem_rpc = 1;
-        }
         mar_set_no_glyph(RPC_NO_GLYPH);
         {
             FILE *lg = T8LOG_OPEN("a");
@@ -510,6 +565,7 @@ static void h_create(struct t8call_ctx *c)
     case NHW_MESSAGE:
         if (WIN_MESSAGE < 0) {
             WIN_MESSAGE = id;
+            started = id >= 0;
             /* flush console lines that arrived before the message window */
             if (preinit_len) {
                 int off = 0;
@@ -632,6 +688,8 @@ static short key_common(struct t8call_ctx *c, short *x, short *y, short *mod)
     if (tl_replay_mode)
         return 27;
     k = mar_nh_poskey(x, y, mod);
+    if (k == NHC_QUIT || k == NHC_TOGGLE)
+        return k;
     /* mar_nh_poskey may hand back x==80 / y==21, one past the map:
        drop out-of-range clicks, and never return a zero key without
        a modifier (the game reads that as a click) */
@@ -673,8 +731,26 @@ static void h_ynfn(struct t8call_ctx *c)
     char r;
     strncpy(q, S(1), sizeof q - 1); q[sizeof q - 1] = 0;
     strncpy(choices, S(2), sizeof choices - 1); choices[sizeof choices - 1] = 0;
+    yn_number = 0;
     r = Gem_yn_function(q, choices[0] ? choices : (char *)0, (char)def);
     t8call_ret_i(c, r);
+}
+
+static void h_ynnum(struct t8call_ctx *c)
+{
+    h_ynfn(c);
+    t8call_out_i(c, 3, yn_number);
+}
+
+static void h_kbhit(struct t8call_ctx *c)
+{
+    t8call_ret_i(c, gem_up && !tl_replay_mode && mar_kbhit());
+}
+
+static void h_history(struct t8call_ctx *c)
+{
+    if (gem_up && WIN_MESSAGE >= 0)
+        mar_restore_message(S(0));
 }
 
 static void h_getlin(struct t8call_ctx *c)
@@ -724,7 +800,7 @@ static void h_menu_add(struct t8call_ctx *c)
         sprintf(line, "%.198s", S(9));
     it = (Gem_menu_item *)malloc(sizeof *it);
     if (!it)
-        return;
+        panic("Out of menu memory");
     it->Gmi_identifier = (flags & 2) ? idx + 1 : 0;
     it->Gmi_glyph = (tile >= 0) ? (short)tile : (short)RPC_NO_GLYPH;
     it->Gmi_count = -1L;
@@ -733,11 +809,11 @@ static void h_menu_add(struct t8call_ctx *c)
     it->Gmi_groupacc = (char)gaccel;
     it->Gmi_attr = (short)attr;
     it->Gmi_color = (short)(color & 0xff) < 16 ? (short)(color & 0xff) : NO_COLOR;
-    it->Gmi_itemflags = 0;
+    it->Gmi_itemflags = flags & NHC_SKIPINVERT;
     it->Gmi_str = strdup(line);
     if (!it->Gmi_str) {             /* renderer can't take a NULL str */
         free(it);
-        return;
+        panic("Out of menu text memory");
     }
     mar_add_menu((winid)w, it);
 }
@@ -745,43 +821,60 @@ static void h_menu_add(struct t8call_ctx *c)
 static void h_menu_end(struct t8call_ctx *c)
 {
     static char buf[SP_BUFMAX];
+    mar_use_menu((winid) A(0));
     strncpy(buf, S(1), sizeof buf - 1); buf[sizeof buf - 1] = 0;
     mar_reverse_menu();
     mar_set_menu_title(buf[0] ? buf : (char *)0);
     mar_set_accelerators();
 }
 
-static void h_menu_sel(struct t8call_ctx *c)
+/* Keep the modal result intact while the client drains bounded pages. */
+static void return_choices(struct t8call_ctx *c, int paged)
 {
-    long w = A(0), how = A(1);
+    int slot = paged ? 3 : 2;
+    long offset = paged ? A(2) : 0;
     static long sel[2 * 512];
     Gem_menu_item *g;
-    int n = 0, cap = t8call_listcap(c, 2) / 2, sent = 0;
-    mar_set_menu_type((short)how);
-    mar_display_nhwindow((winid)w); /* modal: runs its own loop */
-    for (g = mar_hol_inv(); g; g = g->Gmi_next)
-        if (g->Gmi_selected)
-            n++;
-    if (n == 0 && mar_menu_cancelled()) {
+    int total = 0, cap = t8call_listcap(c, slot) / 2, sent = 0;
+    int limit = paged ? NHC_PAGE : 512;
+
+    mar_use_menu((winid) A(0));
+    if (cap > limit)
+        cap = limit;
+    if (offset == 0) {
+        mar_set_menu_type((short) A(1));
+        mar_display_nhwindow((winid) A(0));
+    }
+    if (mar_menu_cancelled()) {
         t8call_ret_i(c, -1);
         return;
     }
-    if (n > cap) n = cap;
-    if (n > 512) n = 512;
-    for (g = mar_hol_inv(); g && sent < n; g = g->Gmi_next)
-        if (g->Gmi_selected) {
+    for (g = mar_hol_inv(); g; g = g->Gmi_next) {
+        if (!g->Gmi_selected || !g->Gmi_identifier)
+            continue;
+        if (total >= offset && sent < cap) {
             sel[2 * sent] = g->Gmi_identifier - 1;
             sel[2 * sent + 1] = g->Gmi_count;
             sent++;
         }
-    t8call_out_list(c, 2, sel, 2 * sent);
-    t8call_ret_i(c, sent);
+        total++;
+    }
+    if (!paged && sent < total) {
+        mar_raw_print("Too many selections for this game version.");
+        t8call_ret_i(c, -1);
+        return;
+    }
+    t8call_out_list(c, slot, sel, 2 * sent);
+    t8call_ret_i(c, total);
 }
+
+static void h_menu_sel(struct t8call_ctx *c) { return_choices(c, 0); }
+static void h_choices(struct t8call_ctx *c) { return_choices(c, 1); }
 
 static void h_exit(struct t8call_ctx *c)
 {
     const char *s = S(0);
-    if (s[0])
+    if (s && s[0] && gem_up)
         mar_raw_print((char *)s);
     if (gem_up) {
         mar_exit_nhwindows();
@@ -794,7 +887,10 @@ static void h_rawprint(struct t8call_ctx *c)
     long bold = A(0);
     static char buf[SP_BUFMAX];
     strncpy(buf, S(1), sizeof buf - 1); buf[sizeof buf - 1] = 0;
-    if (!gem_up)
+    if (!gem_up && started) {
+        Cconws(buf);
+        Cconws("\r\n");
+    } else if (!gem_up)
         msg_or_buffer(buf);
     else if (bold)
         mar_raw_print_bold(buf);
@@ -807,7 +903,12 @@ static void h_status(struct t8call_ctx *c)
     long fld = A(0), pct = A(2), color = A(3);
     int n;
     const unsigned char *p = t8call_blob(c, 4, &n);
-    if (fld == 22) {                /* BL_CONDITION bits */
+    if (fld >= 0 && fld < NFLD && !(active_fields & (1UL << fld)))
+        return;
+    if (fld == 22) { /* BL_CONDITION */
+        styled_conditions = p && n >= 4 + (int) sizeof cond_style;
+        if (styled_conditions)
+            memcpy(cond_style, p + 4, sizeof cond_style);
         conds = 0;
         if (p && n >= 4)
             conds = t8_ld32(p);
@@ -925,7 +1026,7 @@ void rpcgem_register(void)
 
 long yn_number = 0;
 char **rip_line = 0;
-int total_tiles_used = 2303;    /* matches the tile sheets */
+int total_tiles_used = ATW_TOTAL_TILES;
 
 void panic(const char *fmt, ...)
 {
@@ -933,13 +1034,6 @@ void panic(const char *fmt, ...)
         mar_exit_nhwindows();
     fprintf(stderr, "t8gem panic: %s\n", fmt ? fmt : "");
     exit(2);
-}
-
-void done2(void)
-{
-    if (gem_up)
-        mar_exit_nhwindows();
-    exit(0);
 }
 
 void Gem_nhbell(void)
@@ -960,7 +1054,7 @@ short mar_hp_query(void)
 
 short mar_get_msg_history(void)
 {
-    return 20;
+    return msg_limit;
 }
 
 short mar_get_msg_visible(void)
@@ -998,9 +1092,10 @@ int gem_ext_complete_next(const char *prefix, int which, char *out,
     return 0;
 }
 
-/* core windows.c helper: without menuinvertmode config, invert all */
-int menuitem_invert_test(int mode, unsigned itemflags, int is_selected)
+/* Match the core menuitem_invert_test rules and boolean ABI. */
+signed char menuitem_invert_test(int mode, unsigned itemflags, signed char selected)
 {
-    (void)mode; (void)itemflags; (void)is_selected;
-    return 1;
+    (void) mode;
+    return !(itemflags & NHC_SKIPINVERT) || invert_mode == 0
+           || (invert_mode == 1 && selected);
 }

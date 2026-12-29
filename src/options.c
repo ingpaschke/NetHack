@@ -7280,7 +7280,8 @@ initoptions_init(void)
 #endif
 #endif /* UNIX || VMS */
 
-#if defined(MSDOS) || defined(WIN32)
+#if (defined(MSDOS) && !defined(ATW800)) || defined(WIN32)
+    /* ATW800 uses the PC file code but GEM's font lacks IBM line drawing. */
     /* Use IBM defaults. Can be overridden via config file */
     if (!gs.symset[PRIMARYSET].explicitly)
         load_symset("IBMGraphics_2", PRIMARYSET);

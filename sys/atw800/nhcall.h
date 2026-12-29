@@ -12,10 +12,14 @@
  *   poskey     numpad -> key, x y mod
  *   ynfn       def query choices -> ch
  *   menu_add   win idx accel gaccel attr color ch flags tile str
- *              flags: bit0 preselected, bit1 selectable
+ *              flags: bit0 preselected, bit1 selectable, bit2 skip bulk inversion
  *   menu_sel   win how -> n (-1 cancelled); list of n x (idx, count)
  *   status     fld chg pct color payload   payload: the text, or for
- *              BL_CONDITION (22) 8 raw bytes of condition bits
+ *              BL_CONDITION (22) a 32-bit mask and color/attribute
+ *              pairs by bit index (legacy peers get 8 bytes)
+ *   settings   display flags, active fields, menuinvertmode, history size
+ *   choices    win how offset -> total selected, page of index/count pairs
+ *   ynnum      def query choices -> ch, count
  *   extlist    first n table            table: n x (idx32 ac32 [len16][name])
  */
 #ifndef NHCALL_H
@@ -48,7 +52,12 @@
     X(extcmd,     "i:") \
     X(sync,       "v:") \
     X(bell,       "v:") \
-    X(delay,      "v:")
+    X(delay,      "v:") \
+    X(settings,   "v:iiii") \
+    X(ynnum,      "c:issI") \
+    X(choices,    "i:iiiL") \
+    X(kbhit,      "i:") \
+    X(history,    "v:s")
 
 enum nhc_id {
 #define NHC_ENUM(name, sig) NHC_##name,
@@ -73,6 +82,17 @@ enum nhc_id {
 #define NHC_MENU_KEYS_SIG "v:V"
 
 /* the host's protocol version, answered by nh_init */
-#define NHC_VERSION 5
+#define NHC_VERSION 6
+
+/* Values above the keyboard byte range travel through nh_poskey/getch. */
+#define NHC_QUIT 256
+#define NHC_TOGGLE 257
+#define NHC_PAGE 48 /* 48 (id, count) pairs fit even a 480-byte packet */
+#define NHC_SKIPINVERT 4
+#define NHC_ASCII 1
+#define NHC_HPBAR 2
+#define NHC_PETS 4
+#define NHC_HISTORY_MAX 60
+#define NHC_CONDITIONS 30
 
 #endif

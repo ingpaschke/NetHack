@@ -172,7 +172,7 @@ transform_img(MFDB *image)
 /* Loads & depacks IMG (0 if succeded, else error). */
 /* Bitplanes are one after another in address IMG_HEADER.addr. */
 int
-depack_img(char *name, IMG_header *pic)
+depack_img(const char *name, IMG_header *pic)
 {
     int b, line, plane, width, word_aligned, opcode, patt_len, pal_size,
         byte_repeat, patt_repeat, scan_repeat, error = FALSE;

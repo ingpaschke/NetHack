@@ -12,7 +12,7 @@ T8HOST ?= $(T800)/atari
 NH     ?= ../../..
 CC      = m68k-atari-mint-gcc
 
-CFLAGS  = -c -O2 -m68000 -I$(T8HOST)/include -I.. \
+CFLAGS  = -MMD -MP -c -O2 -m68000 -I$(T8HOST)/include -I.. \
 	-I$(NH)/include -I$(NH)/sys/atari -I$(NH)/win/gem \
 	-I$(NH)/win/share -I$(NH)/lib/e_gem \
 	-DNOTTYGRAPHICS -DNO_TERMS \
@@ -32,6 +32,10 @@ NH5ATW.PRG: $(COMMON) $(T8HOST)/lib/tlink_supexec.o
 NH5ATWD.PRG: $(COMMON) $(T8HOST)/lib/tlink_script.o
 	$(CC) $(LFLAGS) -o $@ $^ $(LIBS)
 
+rpcgem.o: $(NH)/src/tile.c
+rpcgem.o: CFLAGS += -DATW_TOTAL_TILES=$(shell sed -n 's/^int total_tiles_used = \([0-9]*\).*/\1/p' $(NH)/src/tile.c)
+wingem1.o: ../nhcall.h
+
 t8gem.o rpcgem.o: %.o: %.c $(HOSTHDR)
 	$(CC) $(CFLAGS) -o $@ $<
 
@@ -39,6 +43,8 @@ $(GEMOBJ): %.o: $(NH)/win/gem/%.c
 	$(CC) $(CFLAGS) -o $@ $<
 
 clean:
-	rm -f *.o NH5ATW.PRG NH5ATWD.PRG
+	rm -f *.o *.d NH5ATW.PRG NH5ATWD.PRG
+
+-include $(COMMON:.o=.d)
 
 .PHONY: all clean

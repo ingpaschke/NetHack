@@ -55,6 +55,6 @@ int transform_img(MFDB *);
 
 /* Loads & depacks IMG (0 if succeded, else error). */
 /* Bitplanes are one after another in address IMG_HEADER.addr. */
-int depack_img(char *, IMG_header *);
+int depack_img(const char *, IMG_header *);
 
 #endif /* LOAD_IMG_H */

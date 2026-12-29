@@ -7,6 +7,7 @@
  * table shipment and the player selection menus.
  */
 #include "hack.h"
+#include "dlb.h"
 #include "func_tab.h"
 #include "nhcall.h"
 #include "t8call.h"
@@ -114,12 +115,195 @@ static void grow_add(long win, long x, long y, const glyph_info *gi,
 
 /* ---- menu identifier table -------------------------------------- */
 
-#define NHC_MAXMENU 512
+/* Keep identifiers local. Never send a pointer over the link. */
+struct local_menu {
+    winid win;
+    int count, capacity, rows;
+    menu_item *items;
+    struct local_menu *next;
+};
+static struct local_menu *menus;
 
-static anything mi_id[NHC_MAXMENU];
-static unsigned mi_flags[NHC_MAXMENU];
-static int mi_n;
-static winid mi_win = WIN_ERR;
+static struct local_menu *
+find_menu(winid win, boolean create)
+{
+    struct local_menu *m;
+    for (m = menus; m; m = m->next)
+        if (m->win == win)
+            return m;
+    if (!create)
+        return NULL;
+    m = (struct local_menu *) alloc(sizeof *m);
+    memset(m, 0, sizeof *m);
+    m->win = win;
+    m->next = menus;
+    return menus = m;
+}
+
+static void
+drop_menu(winid win)
+{
+    struct local_menu **pp, *m;
+    for (pp = &menus; (m = *pp) != NULL; pp = &m->next)
+        if (m->win == win) {
+            *pp = m->next;
+            if (m->items)
+                free(m->items);
+            free(m);
+            return;
+        }
+}
+
+static int
+read_choices(winid win, int how, menu_item **out)
+{
+    struct local_menu *m = find_menu(win, FALSE);
+    long pairs[2 * 256]; /* terminal renderer has a 256-row table */
+    int total = 0, off = 0;
+    menu_item *answer = NULL;
+
+    if (!out)
+        return -1;
+    *out = NULL;
+    if (!m)
+        return -1;
+    if (host_ver < 6 && m->rows > 256) {
+        raw_print("Menu exceeds this terminal's 256 row limit.");
+        return -1;
+    }
+    do {
+        int i, cap = host_ver >= 6 ? 2 * NHC_PAGE : 2 * 256;
+        int n = cap;
+        long count = host_ver >= 6
+            ? t8call(nh(NHC_choices), win, how, off, pairs, &n)
+            : t8call(nh(NHC_menu_sel), win, how, pairs, &n);
+
+        if (t8call_errno || count < 0 || count > m->count
+            || n < 0 || n > cap || (n & 1)
+            || (off && count != total) || off + n / 2 > count
+            || (count && !n) || (host_ver < 6 && count != n / 2))
+            goto cancel;
+        if (!count)
+            return 0;
+        if (!off) {
+            total = (int) count;
+            answer = (menu_item *) alloc(total * sizeof *answer);
+        }
+        for (i = 0; i < n; i += 2) {
+            long idx = pairs[i];
+            if (idx < 0 || idx >= m->count)
+                goto cancel;
+            answer[off] = m->items[idx];
+            answer[off++].count = pairs[i + 1];
+        }
+    } while (off < total);
+    *out = answer;
+    return total;
+ cancel:
+    if (answer)
+        free(answer);
+    return -1;
+}
+
+static int
+history_limit(void)
+{
+    return min(max(iflags.msg_history, 20U), NHC_HISTORY_MAX);
+}
+
+static char *history[NHC_HISTORY_MAX];
+static int hist_len, hist_iter;
+
+static void
+remember(const char *msg)
+{
+    if (!msg || !*msg)
+        return;
+    while (hist_len >= history_limit()) {
+        free(history[0]);
+        --hist_len;
+        memmove(history, history + 1, hist_len * sizeof *history);
+    }
+    history[hist_len++] = dupstr(msg);
+}
+
+/* Version 5 is the SDK terminal. Negotiate the GEM additions before
+ * initialization so even the first map window has the right metrics. */
+static void
+sync_settings(void)
+{
+    extern boolean status_activefields[];
+    static int last[4] = { -1, 0, 0, 0 };
+    int i, values[4];
+
+    if (host_ver < 6)
+        return;
+    values[0] = (iflags.wc_ascii_map ? NHC_ASCII : 0)
+                | (iflags.wc2_hitpointbar ? NHC_HPBAR : 0)
+                | (iflags.hilite_pet ? NHC_PETS : 0);
+    values[1] = 0;
+    for (i = 0; i < MAXBLSTATS; ++i)
+        if (status_activefields[i])
+            values[1] |= 1U << i;
+    values[2] = iflags.menuinvertmode;
+    values[3] = history_limit();
+    if (memcmp(values, last, sizeof last)) {
+        t8call(nh(NHC_settings), values[0], values[1], values[2], values[3]);
+        if (!t8call_errno)
+            memcpy(last, values, sizeof last);
+    }
+}
+
+int
+kbhit(void)
+{
+    return host_ver >= 6 && t8call(nh(NHC_kbhit)) > 0;
+}
+
+static int
+input_key(long key)
+{
+    if (key == NHC_QUIT) {
+        (void) done2(); /* GEM has returned to the server loop */
+        return '\033';
+    }
+    if (key == NHC_TOGGLE) {
+        iflags.wc_ascii_map = !iflags.wc_ascii_map;
+        iflags.wc_tiled_map = !iflags.wc_ascii_map;
+        sync_settings();
+        return C('r');
+    }
+    return (int) key;
+}
+
+static void
+send_conditions(const unsigned long *mask, unsigned long *colors,
+                int chg, int pct, int color)
+{
+    unsigned char data[4 + 2 * NHC_CONDITIONS] = { 0 };
+    int b, i;
+    t8_st32(data, mask ? *mask : 0);
+    if (host_ver >= 6) {
+        for (b = 0; b < NHC_CONDITIONS; ++b) {
+            unsigned long bit = 1UL << b;
+            int clr = NO_COLOR, attr = 0;
+            if (colors) {
+                for (i = 0; i < CLR_MAX; ++i)
+                    if (colors[i] & bit) {
+                        clr = i;
+                        break;
+                    }
+                for (i = HL_ATTCLR_BOLD; i < BL_ATTCLR_MAX; ++i)
+                    if (colors[i] & bit)
+                        attr |= 1 << (i - HL_ATTCLR_NONE);
+            }
+            data[4 + 2*b] = (unsigned char) clr;
+            data[5 + 2*b] = (unsigned char) attr;
+        }
+    }
+    t8call_post(nh(NHC_status), BL_CONDITION, chg, pct, color, data,
+                host_ver >= 6 ? (int) sizeof data : 8);
+}
 
 /* ---- the callback ----------------------------------------------- */
 
@@ -387,8 +571,11 @@ void t800_rpc_cb(const char *name, void *ret_ptr, const char *fmt, ...)
     int n = 0;
 
     va_start(ap, fmt);
-    for (; *f && n < 10; f++, n++) {
-        if (*f == 's' || *f == 'p')
+    for (; *f && *f != 'v' && n < 10; f++, n++) {
+        /* The shared shim describes the opaque menu identifier as an
+           integer for JS. In the native callback it is a pointer. */
+        if (*f == 's' || *f == 'p'
+            || (n == 2 && !strcmp(name, "shim_add_menu")))
             a[n].p = va_arg(ap, void *);
         else
             a[n].i = va_arg(ap, int);   /* i b c 0 1 2: promoted */
@@ -400,7 +587,7 @@ void t800_rpc_cb(const char *name, void *ret_ptr, const char *fmt, ...)
         switch (fmt[0]) {
         case 'i': *(int *)ret_ptr = 0; break;
         case 'c': *(char *)ret_ptr = 0; break;
-        case 'b': *(int *)ret_ptr = 0; break;
+        case 'b': *(boolean *)ret_ptr = FALSE; break;
         case '2': *(short *)ret_ptr = 0; break;
         case 's': case 'p': *(void **)ret_ptr = 0; break;
         default: break;
@@ -415,6 +602,8 @@ void t800_rpc_cb(const char *name, void *ret_ptr, const char *fmt, ...)
         grow_add(a[0].i, a[1].i, a[2].i,
                  (const glyph_info *)a[3].p, (const glyph_info *)a[4].p);
     } else if (!strcmp(name, "putstr")) {
+        if (a[0].i == WIN_MESSAGE && WIN_MESSAGE != WIN_ERR)
+            remember((const char *) a[2].p);
         t8call_post(nh(NHC_putstr), (int)a[0].i, (int)a[1].i, (const char *)a[2].p);
     } else if (!strcmp(name, "curs")) {
         t8call_post(nh(NHC_curs), (int)a[0].i, (int)a[1].i, (int)a[2].i);
@@ -432,21 +621,24 @@ void t800_rpc_cb(const char *name, void *ret_ptr, const char *fmt, ...)
         } else
             t8call_post(nh(NHC_display), (int)a[0].i, 0);
     } else if (!strcmp(name, "destroy_nhwindow")) {
+        drop_menu((winid) a[0].i);
         t8call(nh(NHC_destroy), (int)a[0].i);
     } else if (!strcmp(name, "nhgetch")) {
-        long r = t8call(nh(NHC_getch), (int)iflags.num_pad);
+        int r = input_key(t8call(nh(NHC_getch), (int)iflags.num_pad));
         if (ret_ptr) *(int *)ret_ptr = (int)r;
     } else if (!strcmp(name, "nh_poskey")) {
         short x = 0, y = 0;
         int mod = 0;
         long key = t8call(nh(NHC_poskey), (int)iflags.num_pad, &x, &y, &mod);
-        if (ret_ptr) *(int *)ret_ptr = (int)key;
+        if (ret_ptr) *(int *)ret_ptr = input_key(key);
         if (a[0].p) *(coordxy *)a[0].p = (coordxy)x;
         if (a[1].p) *(coordxy *)a[1].p = (coordxy)y;
         if (a[2].p) *(int *)a[2].p = mod;
     } else if (!strcmp(name, "yn_function")) {
-        long r = t8call(nh(NHC_ynfn), (int)a[2].i,
-                        (const char *)a[0].p, (const char *)a[1].p);
+        int count = 0;
+        long r = t8call(nh(host_ver >= 6 ? NHC_ynnum : NHC_ynfn), (int)a[2].i,
+                        (const char *)a[0].p, (const char *)a[1].p, &count);
+        yn_number = (!t8call_errno && r == '#' && count > 0) ? count : 0;
         if (ret_ptr) *(char *)ret_ptr = t8call_errno ? '\033' : (char)r;
     } else if (!strcmp(name, "getlin")) {
         if (a[1].p) {
@@ -454,22 +646,31 @@ void t800_rpc_cb(const char *name, void *ret_ptr, const char *fmt, ...)
             t8call(nh(NHC_getlin), (const char *)a[0].p, (char *)a[1].p);
         }
     } else if (!strcmp(name, "start_menu")) {
-        mi_n = 0;
-        mi_win = (winid)a[0].i;
+        struct local_menu *m = find_menu((winid) a[0].i, TRUE);
+        m->count = m->rows = 0;
+        sync_settings();
         t8call(nh(NHC_menu_start), (int)a[0].i, (int)a[1].i);
     } else if (!strcmp(name, "add_menu")) {
         /* args: win glyphinfo identifier ch gch attr clr str flags */
         const glyph_info *gi = (const glyph_info *)a[1].p;
         const anything *id = (const anything *)a[2].p;
         int idx = -1, fl = 0;
-        if (mi_n < NHC_MAXMENU) {
-            idx = mi_n++;
-            mi_id[idx] = id ? *id : cg.zeroany;
-            mi_flags[idx] = (unsigned)a[8].i;
+        struct local_menu *m = find_menu((winid) a[0].i, TRUE);
+        ++m->rows;
+        if (id && id->a_void) {
+            if (m->count == m->capacity) {
+                m->capacity = m->capacity ? 2 * m->capacity : 16;
+                m->items = (menu_item *) re_alloc((long *) m->items,
+                                      m->capacity * sizeof *m->items);
+            }
+            idx = m->count++;
+            m->items[idx].item = *id;
+            m->items[idx].itemflags = (unsigned) a[8].i;
+            m->items[idx].count = -1;
+            fl = 2;
+            if (a[8].i & MENU_ITEMFLAGS_SELECTED) fl |= 1;
+            if (a[8].i & MENU_ITEMFLAGS_SKIPINVERT) fl |= NHC_SKIPINVERT;
         }
-        /* bit0 preselected, bit1 selectable (zero id = header line) */
-        if (a[8].i & MENU_ITEMFLAGS_SELECTED) fl |= 1;
-        if (id && id->a_void) fl |= 2;
         t8call(nh(NHC_menu_add), (int)a[0].i, idx, (int)a[3].i, (int)a[4].i,
                (int)a[5].i, (int)a[6].i, gi ? (int)gi->ttychar : 0, fl,
                (gi && gi->glyph != NO_GLYPH) ? (int)gi->gm.tileidx : -1,
@@ -477,34 +678,10 @@ void t800_rpc_cb(const char *name, void *ret_ptr, const char *fmt, ...)
     } else if (!strcmp(name, "end_menu")) {
         t8call(nh(NHC_menu_end), (int)a[0].i, (const char *)a[1].p);
     } else if (!strcmp(name, "select_menu")) {
-        static long sel[2 * NHC_MAXMENU];
-        int nsel = 2 * NHC_MAXMENU;
-        long cnt;
-
+        int result;
         sync_menu_keys();
-        cnt = t8call(nh(NHC_menu_sel), (int)a[0].i, (int)a[1].i, sel, &nsel);
-        if (t8call_errno)
-            cnt = -1;
-        /* clamp the host's count to what the reply carries */
-        if (cnt > nsel / 2) cnt = nsel / 2;
-        if (cnt > NHC_MAXMENU) cnt = NHC_MAXMENU;
-        if (cnt > 0 && a[2].p) {
-            menu_item *mi = (menu_item *) alloc((unsigned)cnt * sizeof(menu_item));
-            long k;
-            for (k = 0; k < cnt; k++) {
-                long idx = sel[2 * k];
-                if (idx >= 0 && idx < mi_n) {
-                    mi[k].item = mi_id[idx];
-                    mi[k].itemflags = mi_flags[idx];
-                } else {
-                    mi[k].item = cg.zeroany;
-                    mi[k].itemflags = 0;
-                }
-                mi[k].count = sel[2 * k + 1];
-            }
-            *(menu_item **)a[2].p = mi;
-        }
-        if (ret_ptr) *(int *)ret_ptr = (int)cnt;
+        result = read_choices((winid) a[0].i, (int) a[1].i, (menu_item **) a[2].p);
+        if (ret_ptr) *(int *)ret_ptr = result;
     } else if (!strcmp(name, "raw_print") || !strcmp(name, "raw_print_bold")) {
         t8call(nh(NHC_rawprint), name[9] != 0, (const char *)a[0].p);
     } else if (!strcmp(name, "exit_nhwindows")) {
@@ -514,9 +691,11 @@ void t800_rpc_cb(const char *name, void *ret_ptr, const char *fmt, ...)
         long fld = a[0].i;
         const void *payload = a[1].p;
         int n;
-        if (fld == BL_CONDITION && payload)
-            n = 8;                      /* raw condition bit words */
-        else {
+        sync_settings();
+        if (fld == BL_CONDITION) {
+            send_conditions(payload, a[5].p, a[2].i, a[3].i, a[4].i);
+            return;
+        } else {
             payload = payload ? payload : "";
             n = (int)strlen((const char *)payload);
         }
@@ -576,44 +755,69 @@ void t800_rpc_cb(const char *name, void *ret_ptr, const char *fmt, ...)
         t8call(nh(NHC_askname), nm);
         if (nm[0])
             strcpy(svp.plname, nm);
+    } else if (!strcmp(name, "preference_update")) {
+        sync_settings();
+    } else if (!strcmp(name, "getmsghistory")) {
+        if (a[0].i)
+            hist_iter = 0;
+        if (ret_ptr && hist_iter < hist_len)
+            *(char **) ret_ptr = history[hist_iter++];
     } else if (!strcmp(name, "putmsghistory")) {
-        /* restore-time message replay into the message window */
-        if (iflags.window_inited && WIN_MESSAGE != WIN_ERR && a[0].p)
-            t8call(nh(NHC_putstr), (int)WIN_MESSAGE, 0, (const char *)a[0].p);
+        const char *msg = (const char *) a[0].p;
+        if (a[1].i && msg && iflags.window_inited && WIN_MESSAGE != WIN_ERR) {
+            remember(msg);
+            if (host_ver >= 6)
+                t8call_post(nh(NHC_history), msg);
+            else
+                t8call_post(nh(NHC_putstr), (int) WIN_MESSAGE, 0, msg);
+        }
     } else if (!strcmp(name, "display_file")) {
-        /* the file is on the host disk but only our stdio reaches it;
-           feed a host text window */
-        FILE *df = fopen((const char *)a[0].p, "r");
+        /* Look in nhdat first, then on the host disk. */
+        const char *fname = (const char *) a[0].p;
+        dlb *df = dlb_fopen(fname, RDTMODE);
+        char line[BUFSZ];
+
         if (!df) {
-            if (a[1].i)
-                t8call(nh(NHC_rawprint), 0, "Cannot open file.");
+            if (a[1].i) {
+                Snprintf(line, sizeof line, "Cannot open \"%s\".", fname);
+                t8call(nh(NHC_rawprint), 0, line);
+            }
         } else {
-            char line[200];
-            long wid = t8call(nh(NHC_create), (int)NHW_TEXT);
+            long wid = t8call(nh(NHC_create), (int) NHW_TEXT);
+
             if (wid >= 0 && !t8call_errno) {
-                while (fgets(line, sizeof line, df)) {
-                    int l = (int)strlen(line);
-                    while (l > 0 && (line[l-1] == '\n' || line[l-1] == '\r'))
-                        line[--l] = 0;
-                    t8call(nh(NHC_putstr), (int)wid, 0, line);
+                while (dlb_fgets(line, sizeof line, df)) {
+                    strip_newline(line);
+                    if (strchr(line, '\t'))
+                        (void) tabexpand(line);
+                    t8call(nh(NHC_putstr), (int) wid, 0, line);
                 }
                 sync_menu_keys();
-                t8call(nh(NHC_display), (int)wid, 1);
-                t8call(nh(NHC_destroy), (int)wid);
+                t8call(nh(NHC_display), (int) wid, 1);
+                t8call(nh(NHC_destroy), (int) wid);
             }
-            fclose(df);
+            (void) dlb_fclose(df);
         }
     } else if (!strcmp(name, "init_nhwindows")) {
-        /* informational: signatures are checked per row */
+        int settings = t8call_lookup(nhc_name[NHC_settings],
+                                     nhc_sig[NHC_settings]);
+        if (settings > 0) {
+            nhc_id[NHC_settings] = settings;
+            host_ver = NHC_VERSION;
+            sync_settings();
+        }
         host_ver = (int)t8call(nh(NHC_init), NHC_VERSION);
+        iflags.window_inited = TRUE;
         printf("t800 nethack: host windowproc v%d\n", host_ver);
     } else if (!strcmp(name, "player_selection_or_tty")) {
-        if (ret_ptr) *(int *)ret_ptr = 1;
+        if (ret_ptr) *(boolean *)ret_ptr = TRUE;
     } else if (!strcmp(name, "player_selection")) {
         /* the shim reduces win_player_selection() to this callback */
         t800_player_selection();
     } else if (!strcmp(name, "message_menu")) {
-        if (ret_ptr) *(char *)ret_ptr = (char)a[0].i;
+        char answer = genl_message_menu((char) a[0].i, (int) a[1].i,
+                                        (const char *) a[2].p);
+        if (ret_ptr) *(char *)ret_ptr = answer;
     } else if (!strcmp(name, "doprev_message")) {
         t8call_post(nh(NHC_doprev));    /* Ctrl-P: recall previous message */
     }

@@ -31,9 +31,9 @@ void shim_graphics_set_callback(shim_callback_t cb);
 extern void t800_rpc_cb(const char *, void *, const char *, ...);
 extern int nh_main(int argc, char **argv);
 
-/* At exit, on the console (the host's log and message window): the heap's
-   high-water mark, and the paniclog if there is one.  libc's exit() runs
-   this before it flushes stdout. */
+/* Include only diagnostics from this run. Old panic reports may refer
+   to a previous installation or a different player. */
+static long panic_start;
 static void exit_report(void)
 {
     extern long __malloc_hiwater;
@@ -41,8 +41,11 @@ static void exit_report(void)
     char buf[256];
 
     printf("[heap high-water %ld KB]\n", __malloc_hiwater >> 10);
-    if ((f = fopen("paniclog", "r")) != 0) {
-        printf("--- paniclog ---\n");
+    if (!program_state.panicking && (f = fopen("paniclog", "r")) != 0) {
+        if (fseek(f, panic_start, SEEK_SET) != 0) {
+            fclose(f);
+            return;
+        }
         while (fgets(buf, sizeof buf, f))
             fputs(buf, stdout);
         fclose(f);
@@ -57,6 +60,14 @@ int main(int argc, char **argv)
     /* host capability handshake: shared-memory polling, packet size */
     __t800_host_probe();
     printf("t800 nethack: %d-byte file chunks\n", __t800_host_chunk());
+    {
+        FILE *f = fopen("paniclog", "r");
+        if (f) {
+            if (!fseek(f, 0, SEEK_END))
+                panic_start = ftell(f);
+            fclose(f);
+        }
+    }
     atexit(exit_report);
     shim_graphics_set_callback(t800_rpc_cb);
     printf("t800 nethack: entering nh_main\n");

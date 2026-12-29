@@ -117,9 +117,13 @@ nearest_pen(short want_r, short want_g, short want_b)
    Defaults match standard VDI palette (before tile remap). */
 static short pen_black = 1, pen_white = 0, pen_darkgray = 1;
 
-/* Set by the ATW800 RPC host (rpcgem.c).  Gates the RPC-only additions:
-   white-background colours, the tile cache, map scrolling. */
+/* The boot panel loads tiles before the first windowport call. */
+#ifdef ATW800_GEM_HOST
+#include "nhcall.h"
+int wingem_rpc = 1;
+#else
 int wingem_rpc = 0;
+#endif
 
 /* Per-NetHack-CLR_* VDI pen, computed at runtime via nearest_pen
    against the currently-installed workstation palette.  Computed
@@ -642,8 +646,29 @@ short msg_pos = 0, msg_max = 0, msg_anz = 0, msg_width = 0, msg_vis = 3,
 NHGEM_FONT msg_font;
 
 SCROLL scroll_menu;
+#ifdef ATW800_GEM_HOST
+/* A second menu may be built while the first one is still live. */
+static struct menu_state {
+    Gem_menu_item *list;
+    short lines, width;
+    char *title;
+} menus[MAXWIN], *current_menu = menus;
+#define invent_list (current_menu->list)
+#define num_inv_lines (current_menu->lines)
+#define Inv_width (current_menu->width)
+#define Menu_title (current_menu->title)
+extern void panic(const char *, ...);
+void mar_use_menu(winid win)
+{
+    if (win < 0 || win >= MAXWIN)
+        panic("Invalid menu window");
+    current_menu = &menus[win];
+}
+#else
 Gem_menu_item *invent_list;
 short num_inv_lines = 0, Inv_width = 16;
+static char *Menu_title = NULL;
+#endif
 NHGEM_FONT menu_font;
 short Inv_how;
 
@@ -684,8 +709,6 @@ static DIAINFO *Inv_dialog;
 #define test_free(ptr) \
     if (ptr)           \
     null_free(ptr)
-
-static char *Menu_title = NULL;
 
 void mar_display_nhwindow(winid);
 void
@@ -1645,7 +1668,7 @@ extern int total_tiles_used; /* tile.c */
    the IMG file and the screen format, so it is kept in <sheet>.CCH next
    to the IMG; any header mismatch or short read rebuilds it. */
 #define TCACHE_MAGIC   0x54385443L /* "T8TC" */
-#define TCACHE_VERSION 2L
+#define TCACHE_VERSION 3L
 struct tcache_hdr {
     long magic, version;
     short planes;       /* screen planes */
@@ -1654,6 +1677,7 @@ struct tcache_hdr {
     short tile_w, tile_h;
     short fd_wdwidth, fd_h, fd_nplanes;
     long img_size;      /* size of the IMG file this was built from */
+    unsigned long img_sum;
     long tc_sig;        /* truecolor pixel-format signature (0 if indexed) */
     long pal_size;      /* bytes of palette that follow the header (0 = none) */
     long data_size;     /* bytes of device-format raster after that */
@@ -1693,17 +1717,56 @@ tcache_name(const char *img, char *out, int outlen)
     strcpy(out + n, ".CCH");
 }
 
-static long
-file_size(const char *name)
+/* Read the big-endian IMG header on the 68000. Include the whole sheet
+   in the cache key so replacing a palette or a same-sized tile works. */
+struct sheet_info {
+    short header[8];
+    long size;
+    unsigned long sum;
+};
+
+static int
+sheet_info(const char *name, struct sheet_info *info)
 {
     FILE *f = fopen(name, "rb");
-    long n = -1;
-    if (f) {
-        if (fseek(f, 0L, SEEK_END) == 0)
-            n = ftell(f);
-        fclose(f);
+    static unsigned char block[4096];
+    size_t i, n;
+    int ok;
+
+    if (!f)
+        return 0;
+    info->sum = 0;
+    info->size = 0;
+    while ((n = fread(block, 1, sizeof block, f)) != 0) {
+        if (!info->size && n >= sizeof info->header)
+            memcpy(info->header, block, sizeof info->header);
+        info->size += n;
+        for (i = 0; i < n; ++i)
+            info->sum = info->sum * 33UL + block[i];
     }
-    return n;
+    ok = !ferror(f) && info->size >= (long) sizeof info->header;
+    fclose(f);
+    return ok;
+}
+
+static int
+valid_geometry(const struct tcache_hdr *h, const struct sheet_info *src)
+{
+    short depth = src->header[2], w = src->header[6], ht = src->header[7];
+    long stride, pal;
+
+    if (depth < 1 || depth > 8 || planes < 1 || planes > 32
+        || w <= 0 || ht <= 0 || Tile_width <= 0 || Tile_height <= 0
+        || w % Tile_width || ht % Tile_height || w % 16
+        || (long) (w / Tile_width) * (ht / Tile_height) < total_tiles_used)
+        return 0;
+    pal = planes >= 16 ? 0 : (1L << depth) * 6;
+    stride = (long) (w / 16) * 2 * planes;
+    return h->img_planes == (planes >= 16 ? planes : depth)
+           && h->fd_nplanes == planes && h->img_w == w && h->img_h == ht
+           && h->fd_wdwidth == w / 16 && h->fd_h == ht
+           && h->pal_size == pal && stride <= 0x7fffffffL / ht
+           && h->data_size == stride * ht;
 }
 
 /* 0 = loaded: tile_image, Tile_bilder and Tiles_per_line are set up
@@ -1716,22 +1779,19 @@ tcache_load(const char *img)
     FILE *f;
     short *pal = NULL;
     char *data = NULL;
-    long img_size = file_size(img);
+    struct sheet_info src;
     long want_sig = tcache_tc_sig();
 
-    if (img_size < 0)
-        return 1;
     tcache_name(img, name, sizeof name);
     if ((f = fopen(name, "rb")) == NULL)
         return 1;
     if (fread(&h, 1, sizeof h, f) != sizeof h
         || h.magic != TCACHE_MAGIC || h.version != TCACHE_VERSION
-        || h.planes != planes || h.img_size != img_size
+        || h.planes != planes || !sheet_info(img, &src)
+        || h.img_size != src.size || h.img_sum != src.sum
         || h.tc_sig != want_sig
         || h.tile_w != Tile_width || h.tile_h != Tile_height
-        || h.fd_nplanes != planes || h.pal_size < 0 || h.data_size <= 0
-        || (h.img_w / Tile_width) * (h.img_h / Tile_height)
-               < total_tiles_used) {
+        || !valid_geometry(&h, &src)) {
         fclose(f);
         return 1;
     }
@@ -1775,13 +1835,14 @@ tcache_save(const char *img)
     char name[64];
     struct tcache_hdr h;
     FILE *f;
-    long img_size = file_size(img);
+    struct sheet_info src;
     int indexed = (planes < 16);
 
     /* indexed needs the palette to reload; truecolor bakes RGB into
        the pixels and stores none */
-    if (img_size < 0 || !Tile_bilder.fd_addr || Tile_bilder.fd_stand != 0
-        || (indexed && !tile_image.palette))
+    if (!sheet_info(img, &src) || !Tile_bilder.fd_addr || Tile_bilder.fd_stand != 0
+        || (indexed && (!tile_image.palette || tile_image.planes < 1
+                        || tile_image.planes > 8)))
         return;
     h.magic = TCACHE_MAGIC;
     h.version = TCACHE_VERSION;
@@ -1794,11 +1855,14 @@ tcache_save(const char *img)
     h.fd_wdwidth = Tile_bilder.fd_wdwidth;
     h.fd_h = Tile_bilder.fd_h;
     h.fd_nplanes = Tile_bilder.fd_nplanes;
-    h.img_size = img_size;
+    h.img_size = src.size;
+    h.img_sum = src.sum;
     h.tc_sig = tcache_tc_sig();
     h.pal_size = indexed ? (1L << tile_image.planes) * 3 * 2 : 0;
     h.data_size = (long) Tile_bilder.fd_wdwidth * 2 * Tile_bilder.fd_h
                   * Tile_bilder.fd_nplanes;
+    if (!valid_geometry(&h, &src))
+        return;
     tcache_name(img, name, sizeof name);
     if ((f = fopen(name, "wb")) == NULL)
         return;
@@ -1831,6 +1895,17 @@ tile_sheet_name(void)
     if (planes >= 4)
         return GEM_IMAGE_NAME("NH16.IMG", "nh16.img");
     return GEM_IMAGE_NAME("NH2.IMG", "nh2.img");
+}
+
+static void
+capture_normal_palette(void)
+{
+    if (!normal_palette && planes > 0 && planes <= 8
+        && colors == (1 << planes)) {
+        normal_palette = (short *) m_alloc(3 * colors * sizeof(short));
+        get_colors(x_handle, normal_palette, colors);
+        atexit(restore_normal_palette);
+    }
 }
 
 /* load and prepare the tile sheet; 0 on success, IMG error code else */
@@ -1910,9 +1985,9 @@ loadimg:
                pixels. */
             img_set_colors(x_handle, tile_image.palette, tile_image.planes);
         }
-        if (!img_err && wingem_rpc)
-            tcache_save(tile_sheet_name());
     }
+    if (!img_err && wingem_rpc)
+        tcache_save(tile_sheet_name());
     if (img_err)
         test_free(tile_image.palette);
     return (img_err);
@@ -1924,6 +1999,7 @@ loadimg:
 int
 mar_boot_tiles(void)
 {
+    capture_normal_palette();
     return load_tile_image();           /* 0 on success, IMG error else */
 }
 
@@ -2025,7 +2101,11 @@ mar_gem_init(void)
     mar_set_font(NHW_MENU, fname, fsize);
     mar_get_font(NHW_TEXT, &fname, &fsize);
     mar_set_font(NHW_TEXT, fname, fsize);
+#ifdef ATW800_GEM_HOST
+    msg_anz = NHC_HISTORY_MAX; /* allow changes without reallocating */
+#else
     msg_anz = mar_get_msg_history();
+#endif
     mar_set_msg_visible(mar_get_msg_visible());
     msg_width = min(max_w / msg_font.cw - 3, MSGLEN);
 
@@ -2033,11 +2113,7 @@ mar_gem_init(void)
         mar_set_fontbyid(NHW_STATUS, small_font_id, -small_font);
     status_w = min(max_w / status_font.cw - 3, MSGLEN);
 
-    if (planes > 0 && colors > 0 && colors <= 256) {
-        normal_palette = (short *) m_alloc(3 * colors * sizeof(short));
-        get_colors(x_handle, normal_palette, colors);
-        atexit(restore_normal_palette);
-    }
+    capture_normal_palette();
 
     if (mar_set_tile_mode(FAIL)) {
         img_err = load_tile_image();
@@ -2153,7 +2229,13 @@ mar_exit_nhwindows(void)
     test_free(titel_image.palette);
     test_free(titel_image.addr);
 
+#ifdef ATW800_GEM_HOST
+    /* Return to the link server. NetHack can still write scores and
+       needs the reply to nh_exit before it sends its exit status. */
+    close_rsc(FALSE, 0);
+#else
     close_rsc(TRUE, 0);
+#endif
 }
 
 /************************* mar_curs *******************************/
@@ -2409,7 +2491,11 @@ mar_more(void)
 void
 Gem_start_menu(winid win, unsigned long mbehavior)
 {
+#ifdef ATW800_GEM_HOST
+    mar_use_menu(win);
+#else
     (void) win;
+#endif
     (void) mbehavior;
     if (invent_list) {
         Gem_menu_item *curr, *next;
@@ -2430,7 +2516,13 @@ Gem_start_menu(winid win, unsigned long mbehavior)
 void
 mar_add_menu(winid win, Gem_menu_item *item)
 {
+#ifdef ATW800_GEM_HOST
+    mar_use_menu(win);
+    if (num_inv_lines >= 32767)
+        panic("Too many menu rows");
+#else
     (void)win;
+#endif
     item->Gmi_next = invent_list;
     invent_list = item;
     num_inv_lines++;
@@ -2683,6 +2775,18 @@ mar_add_message(const char *str)
         mar_add_message(rest);
 }
 
+#ifdef ATW800_GEM_HOST
+void mar_restore_message(const char *text)
+{
+    messages_per_move = 0;
+    mar_add_message(text);
+    message_age[msg_max] = FALSE;
+    msg_pos = msg_max;
+    mar_message_pause = FALSE;
+    messages_per_move = 0;
+}
+#endif
+
 /************************* mar_add_status_str *******************************/
 
 void
@@ -2772,7 +2876,8 @@ set_all_on_page(short start, short page)
     for (curr = invent_list; start-- && curr; curr = curr->Gmi_next)
         ;
     for (; page-- && curr; curr = curr->Gmi_next)
-        if (curr->Gmi_identifier && !curr->Gmi_selected)
+        if (curr->Gmi_identifier && !curr->Gmi_selected
+            && menuitem_invert_test(1, curr->Gmi_itemflags, FALSE))
             curr->Gmi_selected = TRUE;
 }
 
@@ -2787,7 +2892,8 @@ unset_all_on_page(short start, short page)
     for (curr = invent_list; start-- && curr; curr = curr->Gmi_next)
         ;
     for (; page-- && curr; curr = curr->Gmi_next)
-        if (curr->Gmi_identifier && curr->Gmi_selected) {
+        if (curr->Gmi_identifier && curr->Gmi_selected
+            && menuitem_invert_test(2, curr->Gmi_itemflags, TRUE)) {
             curr->Gmi_selected = FALSE;
             curr->Gmi_count = -1L;
         }
@@ -3370,6 +3476,9 @@ mar_display_nhwindow(winid wind)
         ob_set_text(z_ob, QLINE, tmp_button);
         break;
     case NHW_MENU:
+#ifdef ATW800_GEM_HOST
+        mar_use_menu(wind);
+#endif
         if (WIN_MESSAGE != WIN_ERR && Gem_nhwindow[WIN_MESSAGE].gw_window)
             mar_display_nhwindow(WIN_MESSAGE);
         z_ob = zz_oblist[LINES];
@@ -3444,11 +3553,17 @@ mar_display_nhwindow(winid wind)
                     ob_draw_chg(Inv_dialog, QLINE, NULL, FAIL);
                 }
             } while ((d_exit & NO_CLICK) == LINESLIST);
+            /* The accelerator handler also returns W_ABANDON after
+               committing a pick. Escape sets menu_cancelled itself. */
+            if (d_exit == W_CLOSED)
+                menu_cancelled = TRUE;
             if (d_exit != W_ABANDON) {
                 my_close_dialog(Inv_dialog, FALSE);
                 if (d_exit != W_CLOSED)
                     ob_undostate(z_ob, d_exit & NO_CLICK, SELECTED);
             }
+        } else {
+            menu_cancelled = TRUE;
         }
         Event_Handler(NULL, NULL);
         ob_set_text(z_ob, QLINE, tmp_button);
@@ -3627,6 +3742,10 @@ mar_create_window(short type)
 void
 mar_change_menu_2_text(winid win)
 {
+#ifdef ATW800_GEM_HOST
+    Gem_start_menu(win, 0UL);
+    test_free(Menu_title);
+#endif
     Gem_nhwindow[win].gw_type = NHW_TEXT;
 }
 
@@ -3775,9 +3894,10 @@ mar_cliparound(void)
             scroll_map.vpos = map_cursy - scroll_map.vpage / 2;
             adjust_needed = TRUE;
         }
-        if (adjust_needed)
+        if (adjust_needed) {
             scroll_window(Gem_nhwindow[WIN_MAP].gw_window, WIN_SCROLL, NULL);
             mar_map_set_slider();
+        }
     }
 }
 
@@ -3953,12 +4073,16 @@ mar_nh_poskey(short *x, short *y, short *mod)
         else if (scan == SCANF1)
             retval = 'h';
         else if (scan == SCANF2) {
+#ifdef ATW800_GEM_HOST
+            retval = NHC_TOGGLE;
+#else
             mar_set_tile_mode(!mar_set_tile_mode(FAIL));
             /* Wipe the map work area before the redraw so leftover
                pixels at the old cell size do not show through until
                doredraw() repaints. */
             mar_clear_map();
             retval = C('r'); /* trigger full-redraw via doredraw() */
+#endif
         } else if (scan == SCANF3) {
             draw_cursor = !draw_cursor;
             mar_curs(map_cursx, map_cursy);
@@ -4021,7 +4145,11 @@ mar_nh_poskey(short *x, short *y, short *mod)
         case MN_SELECTED:
             menu_tnormal(z_ob, buf[3], TRUE); /* unselect menu header */
             if (buf[4] == DOQUIT) {
-                done2(); /* Quit without saving */
+#ifdef ATW800_GEM_HOST
+                retval = NHC_QUIT;
+#else
+                done2();
+#endif
                 break;
             }
             str = ob_get_text(z_ob, buf[4], 0);
@@ -4043,8 +4171,12 @@ mar_nh_poskey(short *x, short *y, short *mod)
                     retval = 'h';
                     break;
                 case '2':
+#ifdef ATW800_GEM_HOST
+                    retval = NHC_TOGGLE;
+#else
                     mar_set_tile_mode(!mar_set_tile_mode(FAIL));
                     retval = C('r'); /* trigger full-redraw via doredraw() */
+#endif
                     break;
                 case '3':
                     draw_cursor = !draw_cursor;
@@ -4087,7 +4219,7 @@ mar_nh_poskey(short *x, short *y, short *mod)
                accessories, other GEM programs) installs its own VDI
                palette when active.  Re-install ours so the tile colors
                are correct when the user returns to NetHack. */
-            if (tile_image.planes > 1 && tile_image.palette)
+            if (planes <= 8 && tile_image.planes > 1 && tile_image.palette)
                 img_set_colors(x_handle, tile_image.palette,
                                tile_image.planes);
             break;
@@ -4258,10 +4390,10 @@ mar_set_tile_mode(short tiles)
                       scroll_map.px_vline * ROWNO, &tmp);
         z_w->max.g_w = tmp.g_w;
         z_w->max.g_h = tmp.g_h;
-        if (tiles)
-            z_w->curr = prev;
-        else
+        if (!tiles)
             prev = z_w->curr;
+        else if (prev.g_w > 0)
+            z_w->curr = prev;
 
         window_reinit(z_w, strMap, strMap, NULL, FALSE, 0);
     }
@@ -4706,6 +4838,7 @@ Gem_yn_function(const char *query, const char *resp, char def)
         if (strchr(resp, '#')) { /* count possible */
             ob_hide(z_ob, YNOK, FALSE);
             ob_hide(z_ob, COUNT, FALSE);
+            *ob_get_text(z_ob, COUNT, 0) = '\0';
         } else { /* no count */
             ob_hide(z_ob, YNOK, TRUE);
             ob_hide(z_ob, COUNT, TRUE);
@@ -4791,13 +4924,15 @@ mar_copy_of(const char *s)
     return strcpy((char *) m_alloc((unsigned) (strlen(s) + 1)), s);
 }
 
-const char *strRP = "raw_print", *strRPB = "raw_print_bold";
+static char strRP[] = "raw_print", strRPB[] = "raw_print_bold";
 
 void
 mar_raw_print(const char *str)
 {
+    char *text = mar_copy_of(str);
     xalert(1, FAIL, X_ICN_INFO, NULL, APPL_MODAL, BUTTONS_CENTERED, TRUE,
-           strRP, str, NULL);
+           strRP, text, NULL);
+    free(text);
 }
 
 void

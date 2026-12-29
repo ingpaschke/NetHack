@@ -425,10 +425,14 @@ _CrtSetReportFile(_CRT_ASSERT, _CRTDBG_FILE_STDERR);*/
     /* I'm not sure what, if anything, is left here, but old MFLOPPY had
      * conflicts with set_lock_and_bones() in files.c.
      */
+#ifdef ATW800
+    atw_prepare_game();
+#else
     Strcpy(gl.lock, svp.plname);
     Strcat(gl.lock, ".99");
     regularize(gl.lock); /* is this necessary? */
                       /* not compatible with full path a la AMIGA */
+#endif /* ATW800 */
 #endif
 #endif /* PC_LOCKING */
 
@@ -437,6 +441,10 @@ _CrtSetReportFile(_CRT_ASSERT, _CRTDBG_FILE_STDERR);*/
     nhfp = create_levelfile(0, (char *) 0);
     if (!nhfp) {
         raw_print("Cannot create lock file");
+#ifdef ATW800
+        exit_nhwindows(NULL);
+        nh_terminate(EXIT_FAILURE);
+#endif
     } else {
         svh.hackpid = 1;
         Sfo_int(nhfp, &svh.hackpid, "svh.hackpid");

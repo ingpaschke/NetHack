@@ -955,7 +955,7 @@ $(TARGETPFX)tile.o : $(SRCDIR)/tile.c
 # IBOARDSIZE, which NH5ATW.PRG does not), 128 KB of it kept for the
 # workspace, crt0, libc and the iserver console, files and link layer.  objcopy makes the raw image, mkboot the .btl
 # link-boot image.
-ATW_LDFLAGS = --sysroot=$(SYSROOT) -mboard=atw800 -mstack-reserve=128K
+ATW_LDFLAGS = --sysroot=$(SYSROOT) -mboard=atw800 -mmem=4M -mstack-reserve=128K
 ATW_LINKOBJ = $(HOBJ) $(TARGETPFX)date.o $(GENTILEOFILE) \
 		$(TARGET_HACKLIB) $(LUACROSSLIB)
 Sysatw800: $(HOBJ) $(TARGETPFX)date.o $(GENTILEOFILE) $(TARGET_HACKLIB) \
@@ -972,6 +972,7 @@ Sysatw800: $(HOBJ) $(TARGETPFX)date.o $(GENTILEOFILE) $(TARGET_HACKLIB) \
 .PHONY: atw800pkg
 # a change in the port header recompiles every target object
 $(HOBJ) $(SYSOBJ): ../include/atw800conf.h
+$(TARGETPFX)t4win.o: ../sys/atw800/nhcall.h ../include/dlb.h ../include/func_tab.h
 
 # Atari .IMG tile sheets from dat/nhtiles.bmp
 $(TARGETPFX)bmp2img_host: ../sys/atari/bmp2img_host.c
@@ -999,10 +1000,30 @@ ATWGEN = $(TARGETPFX)GEM_RSC.RSC $(TARGETPFX)title.img $(TARGETPFX)title2.img $(
 # transputer image, tiles, resources and the config files.  The config
 # is the Atari one without LEVELDIR and number_pad (hjkl stays usable)
 # plus the ATW800 additions.
-ATWREL    = ../build-atw/NETHACK
-atw800pkg: $(ATWTILES) $(ATWGEN) $(ATARIRIPS) ../util/uudecode
+atw800pkg: $(ATWTILES) $(ATWGEN) $(ATARIRIPS) ../util/uudecode Sysatw800
 	@echo "Packaging the atw800 release into ../build-atw ..."
-	rm -rf ../build-atw ; mkdir -p $(ATWREL)/save
+	mkdir -p ../build-atw
+	+@set -e; stage=$$(mktemp -d ../build-atw/.pkg.XXXXXXXX); \
+	  trap 'rm -rf "$$stage"' EXIT; \
+	  $(MAKE) ATWREL="$$stage/NETHACK" atw800stage; \
+	  (cd "$$stage" && zip -rq nethack-atw.zip NETHACK); \
+	  dest=../build-atw/NETHACK; mkdir -p "$$dest/save"; \
+	  for src in "$$stage"/NETHACK/*; do \
+	    file=$$(basename "$$src"); \
+	    case "$$file" in \
+	      save) continue ;; \
+	      perm|record|nethack.cnf|sysconf|symbols) \
+	        if test -e "$$dest/$$file"; then continue; fi ;; \
+	    esac; \
+	    mv -f "$$src" "$$dest/$$file"; \
+	  done; \
+	  mv -f "$$stage/nethack-atw.zip" ../build-atw/
+	@echo "atw800 release -> ../build-atw/NETHACK/ and ../build-atw/nethack-atw.zip"
+
+.PHONY: atw800stage
+atw800stage:
+	@test -n "$(ATWREL)"
+	mkdir -p $(ATWREL)/save
 	$(MAKE) -C ../sys/atw800/gem clean
 	$(MAKE) -C ../sys/atw800/gem NH5ATW.PRG XCFLAGS=-DT8_RELEASE
 	# all names lowercase: TOS is case-insensitive, but a copy onto a
@@ -1010,6 +1031,7 @@ atw800pkg: $(ATWTILES) $(ATWGEN) $(ATARIRIPS) ../util/uudecode
 	# them lowercase, so the release must ship them that way.
 	cp ../sys/atw800/gem/NH5ATW.PRG $(ATWREL)/nethack.prg
 	cp $(TARGETPFX)nethack.btl      $(ATWREL)/nethack.btl
+	$(T800)/bin/mkboot -Z $(TARGETPFX)nethack.bin -o $(ATWREL)/nethack.btz
 	cp $(TARGETPFX)NH16.IMG $(ATWREL)/nh16.img
 	cp $(TARGETPFX)NH32.IMG $(ATWREL)/nh32.img
 	cp $(TARGETPFX)NH2.IMG  $(ATWREL)/nh2.img
@@ -1026,9 +1048,10 @@ atw800pkg: $(ATWTILES) $(ATWGEN) $(ATARIRIPS) ../util/uudecode
 	sed -e '/^LEVELDIR=/d' -e 's/,number_pad$$//' ../sys/atari/nethack.cnf > $(ATWREL)/nethack.cnf
 	cat ../sys/atw800/atw800.cnf >> $(ATWREL)/nethack.cnf
 	: > $(ATWREL)/perm ; : > $(ATWREL)/record
-	printf 'NetHack for the Atari (ATW800 transputer accelerator)\n%s\n\nCold-boot, then double-click nethack.prg (no arguments): it boots the\ntransputer over the link (the FPGA by default), renders GEM tiles, and asks\nyour name. A plug-in T800 TRAM instead of the FPGA: launch with -a 0xFFFAC0.\n' '=====================================================' > $(ATWREL)/readme.txt
-	cd ../build-atw && zip -rq nethack-atw.zip NETHACK
-	@echo "atw800 release -> ../build-atw/NETHACK/ and ../build-atw/nethack-atw.zip"
+	sed 's/$$/\r/' ../sys/atw800/README.txt > $(ATWREL)/readme.txt
+	cp ../sys/amiga/regex/COPYRIGHT $(ATWREL)/regex.txt
+	sed -n '/^\* Copyright (C).*Lua.org/,/^\*\*\*/p' ../nhlua/lua/src/lua.h > $(ATWREL)/lua.txt
+	cp ../doc/Guidebook.txt $(ATWREL)/guidebk.txt
 endif  # CROSS_TO_ATW800
 
 ifdef CROSS_SHARED
